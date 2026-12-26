@@ -1,0 +1,114 @@
+import pg from 'pg';
+
+export type DbConfig = { connectionString?: string; max?: number; applicationName?: string };
+
+/**
+ * Connection settings come from DATABASE_URL or the standard PG* variables (PGHOST, PGUSER, PGPASSWORD, PGDATABASE, PGPORT).
+ * TLS with certificate verification is the default; set DATABASE_SSL=disable only for a local database.
+ */
+export function createPool(config: DbConfig = {}): pg.Pool {
+  const ssl = (process.env.DATABASE_SSL || 'verify') === 'disable' ? false : { rejectUnauthorized: true };
+  const pool = new pg.Pool({
+    connectionString: config.connectionString ?? process.env.DATABASE_URL,
+    ssl,
+    max: config.max ?? Number(process.env.DB_POOL_MAX || 10),
+    connectionTimeoutMillis: 5000,
+    idleTimeoutMillis: 30000,
+    statement_timeout: 5000,
+    query_timeout: 6000,
+    application_name: config.applicationName ?? 'pawns-and-perks',
+  });
+  pool.on('error', error => console.error('Idle database connection failed:', error.message));
+  return pool;
+}
+
+export const migrations: { version: number; name: string; sql: string }[] = [
+  {
+    version: 1,
+    name: 'games',
+    sql: `
+      CREATE TABLE games (
+        id text PRIMARY KEY,
+        snapshot jsonb NOT NULL,
+        snapshot_version integer NOT NULL,
+        revision integer NOT NULL DEFAULT 0,
+        status text NOT NULL CHECK (status IN ('active', 'finished')),
+        result jsonb,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        last_activity_at timestamptz NOT NULL DEFAULT now(),
+        finished_at timestamptz
+      );
+      CREATE INDEX games_unfinished_activity_idx ON games (last_activity_at) WHERE status <> 'finished';
+
+      CREATE TABLE game_seats (
+        game_id text NOT NULL REFERENCES games (id) ON DELETE CASCADE,
+        side text NOT NULL CHECK (side IN ('white', 'black')),
+        token_hash bytea NOT NULL,
+        joined_at timestamptz NOT NULL DEFAULT now(),
+        last_seen_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (game_id, side)
+      );
+      CREATE INDEX game_seats_last_seen_idx ON game_seats (last_seen_at);
+
+      CREATE TABLE game_events (
+        game_id text NOT NULL REFERENCES games (id) ON DELETE CASCADE,
+        seq integer NOT NULL,
+        type text NOT NULL,
+        side text CHECK (side IN ('white', 'black')),
+        payload jsonb NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (game_id, seq)
+      );
+    `,
+  },
+];
+
+export const latestSchemaVersion = Math.max(...migrations.map(migration => migration.version));
+const appTables = ['games', 'game_seats', 'game_events'];
+
+export async function migrate(pool: pg.Pool, log: (message: string) => void = () => {}): Promise<number[]> {
+  const client = await pool.connect();
+  const applied: number[] = [];
+  try {
+    await client.query("SELECT pg_advisory_lock(hashtext('night-gambit-migrations'))");
+    await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
+      version integer PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+    const done = new Set((await client.query<{ version: number }>('SELECT version FROM schema_migrations')).rows.map(row => row.version));
+    for (const migration of migrations.filter(item => !done.has(item.version)).sort((a, b) => a.version - b.version)) {
+      await client.query('BEGIN');
+      try {
+        await client.query(migration.sql);
+        await client.query('INSERT INTO schema_migrations (version, name) VALUES ($1, $2)', [migration.version, migration.name]);
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      }
+      applied.push(migration.version);
+      log(`Applied migration ${migration.version} (${migration.name}).`);
+    }
+    return applied;
+  } finally {
+    await client.query("SELECT pg_advisory_unlock(hashtext('night-gambit-migrations'))").catch(() => {});
+    client.release();
+  }
+}
+
+/** Creates or updates the least-privilege runtime role; requires a role with CREATEROLE (the server administrator). */
+export async function ensureAppRole(pool: pg.Pool, user: string, password: string): Promise<void> {
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(user)) throw new Error('APP_DB_USER must be a lowercase PostgreSQL identifier.');
+  const client = await pool.connect();
+  try {
+    const exists = (await client.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [user])).rowCount;
+    const literal = client.escapeLiteral(password);
+    await client.query(`${exists ? 'ALTER' : 'CREATE'} ROLE ${user} WITH LOGIN PASSWORD ${literal}`);
+    const database = (await client.query<{ name: string }>('SELECT current_database() AS name')).rows[0].name;
+    await client.query(`GRANT CONNECT ON DATABASE ${client.escapeIdentifier(database)} TO ${user}`);
+    await client.query(`GRANT USAGE ON SCHEMA public TO ${user}`);
+    await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ${appTables.join(', ')} TO ${user}`);
+    await client.query(`GRANT SELECT ON schema_migrations TO ${user}`);
+  } finally {
+    client.release();
+  }
+}

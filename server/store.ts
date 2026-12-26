@@ -1,0 +1,181 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type pg from 'pg';
+import { latestSchemaVersion } from './db';
+import { Match, type MatchAction, type MatchEvent, type MatchView } from '../src/online-match';
+import type { Side } from '../src/game';
+
+export class HttpError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+/** Unfinished games, and seat access to finished games, expire after this much inactivity. */
+export const INACTIVITY = '24 hours';
+/** An opponent counts as connected if they polled within this window. */
+const PRESENCE = '15 seconds';
+/** Heartbeat writes are coalesced so the 1.5-second polling does not write on every request. */
+const SEAT_HEARTBEAT = '5 seconds';
+const GAME_HEARTBEAT = '60 seconds';
+
+const notFound = () => new HttpError(404, 'Game not found or expired.');
+const invalidSeat = () => new HttpError(401, 'Your player session is not valid.');
+const newToken = () => randomBytes(24).toString('base64url');
+const digest = (token: string) => createHash('sha256').update(token).digest();
+type EventRow = { type: string; side?: Side | null } & Record<string, unknown>;
+
+export type PlayerView = MatchView & { joined: boolean; online: boolean };
+
+export class GameStore {
+  constructor(private readonly pool: pg.Pool) {}
+
+  private async transaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await work(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  private async appendEvents(client: pg.PoolClient, gameId: string, events: EventRow[]) {
+    if (!events.length) return;
+    await client.query(
+      `INSERT INTO game_events (game_id, seq, type, side, payload)
+       SELECT $1, base.seq + t.ord, t.e->>'type', t.e->>'side', t.e
+       FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS t(e, ord),
+            (SELECT COALESCE(MAX(seq), 0) AS seq FROM game_events WHERE game_id = $1) AS base`,
+      [gameId, JSON.stringify(events)],
+    );
+  }
+
+  async create(): Promise<{ id: string; token: string; side: Side }> {
+    const id = newToken(), token = newToken();
+    const match = new Match();
+    await this.transaction(async client => {
+      await client.query(
+        `INSERT INTO games (id, snapshot, snapshot_version, status) VALUES ($1, $2, $3, 'active')`,
+        [id, JSON.stringify(match.toSnapshot()), match.toSnapshot().version],
+      );
+      await client.query(`INSERT INTO game_seats (game_id, side, token_hash) VALUES ($1, 'white', $2)`, [id, digest(token)]);
+      await this.appendEvents(client, id, [{ type: 'created', side: 'white' }]);
+    });
+    return { id, token, side: 'white' };
+  }
+
+  async join(id: string): Promise<{ token: string; side: Side }> {
+    const token = newToken();
+    await this.transaction(async client => {
+      const game = await client.query(
+        `SELECT status <> 'finished' AND last_activity_at < now() - $2::interval AS expired FROM games WHERE id = $1 FOR UPDATE`,
+        [id, INACTIVITY],
+      );
+      if (!game.rowCount || game.rows[0].expired) throw notFound();
+      const seat = await client.query(
+        `INSERT INTO game_seats (game_id, side, token_hash) VALUES ($1, 'black', $2) ON CONFLICT DO NOTHING RETURNING side`,
+        [id, digest(token)],
+      );
+      if (!seat.rowCount) throw new HttpError(409, 'This game already has two players.');
+      await client.query('UPDATE games SET last_activity_at = now(), updated_at = now() WHERE id = $1', [id]);
+      await this.appendEvents(client, id, [{ type: 'joined', side: 'black' }]);
+    });
+    return { token, side: 'black' };
+  }
+
+  /** Reads a player's fog-filtered view without locking the game; records presence at a coalesced cadence. */
+  async view(id: string, token: string): Promise<PlayerView> {
+    const { rows } = await this.pool.query(
+      `SELECT g.snapshot, g.status,
+              g.status <> 'finished' AND g.last_activity_at < now() - $3::interval AS expired,
+              s.side, s.last_seen_at < now() - $3::interval AS seat_expired,
+              EXISTS (SELECT 1 FROM game_seats b WHERE b.game_id = g.id AND b.side = 'black') AS joined,
+              EXISTS (SELECT 1 FROM game_seats o WHERE o.game_id = g.id AND o.side <> s.side AND o.last_seen_at > now() - $4::interval) AS online
+       FROM games g LEFT JOIN game_seats s ON s.game_id = g.id AND s.token_hash = $2
+       WHERE g.id = $1`,
+      [id, digest(token), INACTIVITY, PRESENCE],
+    );
+    const row = rows[0];
+    if (!row || row.expired) throw notFound();
+    if (!row.side || row.seat_expired) throw invalidSeat();
+    await this.pool.query(
+      `WITH seat AS (
+         UPDATE game_seats SET last_seen_at = now()
+         WHERE game_id = $1 AND side = $2 AND last_seen_at < now() - $3::interval RETURNING 1)
+       UPDATE games SET last_activity_at = now()
+       WHERE id = $1 AND status <> 'finished' AND last_activity_at < now() - $4::interval`,
+      [id, row.side, SEAT_HEARTBEAT, GAME_HEARTBEAT],
+    );
+    const side = row.side as Side;
+    return { ...Match.fromSnapshot(row.snapshot).view(side), joined: row.joined, online: row.online };
+  }
+
+  /** Applies an action atomically: the game row is locked, and the snapshot and its events commit together. */
+  async act(id: string, token: string, action: MatchAction): Promise<void> {
+    await this.transaction(async client => {
+      const game = await client.query(
+        `SELECT snapshot, status <> 'finished' AND last_activity_at < now() - $2::interval AS expired FROM games WHERE id = $1 FOR UPDATE`,
+        [id, INACTIVITY],
+      );
+      if (!game.rowCount || game.rows[0].expired) throw notFound();
+      const seats = await client.query<{ side: Side; token_hash: Buffer; seat_expired: boolean }>(
+        'SELECT side, token_hash, last_seen_at < now() - $2::interval AS seat_expired FROM game_seats WHERE game_id = $1',
+        [id, INACTIVITY],
+      );
+      const hash = digest(token);
+      const seat = seats.rows.find(item => item.token_hash.equals(hash));
+      if (!seat || seat.seat_expired) throw invalidSeat();
+      if (!seats.rows.some(item => item.side === 'black')) throw new HttpError(409, 'Wait for your opponent to join.');
+      const match = Match.fromSnapshot(game.rows[0].snapshot);
+      let events: MatchEvent[];
+      try {
+        events = match.act(seat.side, action);
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : 'Invalid action.');
+      }
+      const snapshot = match.toSnapshot();
+      const finished = match.phase === 'over';
+      await client.query(
+        `UPDATE games SET snapshot = $2, snapshot_version = $3, revision = revision + 1, status = $4, result = $5,
+                updated_at = now(), last_activity_at = now(), finished_at = CASE WHEN $4 = 'finished' THEN COALESCE(finished_at, now()) END
+         WHERE id = $1`,
+        [id, JSON.stringify(snapshot), snapshot.version, finished ? 'finished' : 'active', match.result && JSON.stringify(match.result)],
+      );
+      await client.query('UPDATE game_seats SET last_seen_at = now() WHERE game_id = $1 AND side = $2', [id, seat.side]);
+      await this.appendEvents(client, id, events.map(event => ({ side: null, ...event })));
+    });
+  }
+
+  /** Deletes unfinished games and finished-game seat credentials that have been inactive past INACTIVITY. Finished games and events are kept. */
+  async cleanup(batchSize = 500): Promise<{ games: number; seats: number }> {
+    let games = 0, seats = 0, count: number;
+    do {
+      count = (await this.pool.query(
+        `DELETE FROM games WHERE id IN (
+           SELECT id FROM games WHERE status <> 'finished' AND last_activity_at < now() - $1::interval
+           ORDER BY last_activity_at LIMIT $2 FOR UPDATE SKIP LOCKED)`,
+        [INACTIVITY, batchSize],
+      )).rowCount ?? 0;
+      games += count;
+    } while (count === batchSize);
+    do {
+      count = (await this.pool.query(
+        `DELETE FROM game_seats WHERE (game_id, side) IN (
+           SELECT s.game_id, s.side FROM game_seats s JOIN games g ON g.id = s.game_id
+           WHERE g.status = 'finished' AND s.last_seen_at < now() - $1::interval LIMIT $2)`,
+        [INACTIVITY, batchSize],
+      )).rowCount ?? 0;
+      seats += count;
+    } while (count === batchSize);
+    return { games, seats };
+  }
+
+  /** Readiness: the database answers within the statement timeout and has the schema this build expects. */
+  async ready(): Promise<boolean> {
+    const { rows } = await this.pool.query<{ version: number | null }>('SELECT MAX(version) AS version FROM schema_migrations');
+    return (rows[0]?.version ?? 0) >= latestSchemaVersion;
+  }
+}

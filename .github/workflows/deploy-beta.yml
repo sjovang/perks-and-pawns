@@ -1,0 +1,151 @@
+name: Deploy beta
+
+# Manual release of the protected main branch. The `beta` environment should require a reviewer
+# (Settings > Environments). Where required reviewers are unavailable for this repository plan,
+# restrict who can run this workflow instead; see docs/deployment.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-beta
+  cancel-in-progress: false
+
+env:
+  RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+  APP_NAME: ${{ vars.APP_NAME || 'pawns-and-perks' }}
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Preview infrastructure changes
+        env:
+          POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
+          APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+        run: |
+          az deployment group what-if -g "$RESOURCE_GROUP" -f infra/main.bicep \
+            -p appName="$APP_NAME" deployWorkloads=false \
+               postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
+               alertEmail="${{ vars.ALERT_EMAIL }}" budgetStartDate="$(date -u +%Y-%m-01)"
+
+  deploy:
+    needs: preview
+    runs-on: ubuntu-latest
+    environment: beta
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy foundation
+        id: foundation
+        env:
+          POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
+          APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+        run: |
+          out=$(az deployment group create -g "$RESOURCE_GROUP" -n "foundation-${GITHUB_RUN_NUMBER}" -f infra/main.bicep \
+            -p appName="$APP_NAME" deployWorkloads=false \
+               postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
+               alertEmail="${{ vars.ALERT_EMAIL }}" budgetStartDate="$(date -u +%Y-%m-01)" \
+            --query properties.outputs -o json)
+          echo "registry=$(jq -r .registryName.value <<<"$out")" >> "$GITHUB_OUTPUT"
+          echo "login_server=$(jq -r .registryLoginServer.value <<<"$out")" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - run: az acr login --name "${{ steps.foundation.outputs.registry }}"
+      - name: Build and push image
+        id: image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.foundation.outputs.login_server }}/${{ env.APP_NAME }}:${{ github.sha }}
+
+      - name: Deploy workloads with the current app image
+        id: workloads
+        env:
+          POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
+          APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+          IMAGE: ${{ steps.foundation.outputs.login_server }}/${{ env.APP_NAME }}@${{ steps.image.outputs.digest }}
+        run: |
+          current=$(az containerapp show -g "$RESOURCE_GROUP" -n "ca-$APP_NAME" --query 'properties.template.containers[0].image' -o tsv 2>/dev/null || true)
+          first=$([ -z "$current" ] && echo true || echo false)
+          echo "first_release=$first" >> "$GITHUB_OUTPUT"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          # On the first release the app is created after migrations, so its readiness check can pass.
+          deploy_app=$([ "$first" = true ] && echo false || echo true)
+          out=$(az deployment group create -g "$RESOURCE_GROUP" -n "workloads-${GITHUB_RUN_NUMBER}" -f infra/main.bicep \
+            -p appName="$APP_NAME" deployWorkloads=true deployApp="$deploy_app" image="$IMAGE" appImage="${current:-$IMAGE}" \
+               postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
+               alertEmail="${{ vars.ALERT_EMAIL }}" budgetStartDate="$(date -u +%Y-%m-01)" \
+            --query properties.outputs -o json)
+          echo "job=$(jq -r .migrateJobName.value <<<"$out")" >> "$GITHUB_OUTPUT"
+          echo "domain=$(jq -r .environmentDomain.value <<<"$out")" >> "$GITHUB_OUTPUT"
+
+      - name: Run database migrations
+        run: |
+          execution=$(az containerapp job start -g "$RESOURCE_GROUP" -n "${{ steps.workloads.outputs.job }}" --query name -o tsv)
+          for _ in $(seq 1 60); do
+            status=$(az containerapp job execution show -g "$RESOURCE_GROUP" -n "${{ steps.workloads.outputs.job }}" --job-execution-name "$execution" --query properties.status -o tsv)
+            echo "Migration $execution: $status"
+            [ "$status" = "Succeeded" ] && exit 0
+            [ "$status" = "Failed" ] && exit 1
+            sleep 10
+          done
+          echo "Migration did not finish in time." && exit 1
+
+      - name: Create the app (first release)
+        if: steps.workloads.outputs.first_release == 'true'
+        env:
+          POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
+          APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+          IMAGE: ${{ steps.workloads.outputs.image }}
+        run: |
+          az deployment group create -g "$RESOURCE_GROUP" -n "app-${GITHUB_RUN_NUMBER}" -f infra/main.bicep \
+            -p appName="$APP_NAME" deployWorkloads=true deployApp=true image="$IMAGE" appImage="$IMAGE" \
+               postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
+               alertEmail="${{ vars.ALERT_EMAIL }}" budgetStartDate="$(date -u +%Y-%m-01)" -o none
+
+      - name: Release new revision behind a traffic switch
+        if: steps.workloads.outputs.first_release == 'false'
+        run: |
+          app="ca-$APP_NAME"
+          previous=$(az containerapp show -g "$RESOURCE_GROUP" -n "$app" --query properties.latestReadyRevisionName -o tsv)
+          echo "previous_revision=$previous" >> "$GITHUB_ENV"
+          az containerapp ingress traffic set -g "$RESOURCE_GROUP" -n "$app" --revision-weight "$previous=100" -o none
+          suffix="r${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          az containerapp update -g "$RESOURCE_GROUP" -n "$app" --image "${{ steps.workloads.outputs.image }}" --revision-suffix "$suffix" -o none
+          candidate="$app--$suffix"
+          base="https://$candidate.${{ steps.workloads.outputs.domain }}"
+          for _ in $(seq 1 30); do
+            if curl -fsS "$base/readyz" && curl -fsS -o /dev/null "$base/"; then
+              az containerapp ingress traffic set -g "$RESOURCE_GROUP" -n "$app" --revision-weight "$candidate=100" -o none
+              echo "Traffic moved to $candidate."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::$candidate did not become ready; traffic remains on $previous."
+          exit 1
+
+      - name: Smoke test
+        run: |
+          url="https://$(az containerapp show -g "$RESOURCE_GROUP" -n "ca-$APP_NAME" --query properties.configuration.ingress.fqdn -o tsv)"
+          for _ in $(seq 1 30); do curl -fsS "$url/readyz" && break; sleep 10; done
+          curl -fsS "$url/readyz"
+          echo "### Beta deployed: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "Previous revision for rollback: ${previous_revision:-none}" >> "$GITHUB_STEP_SUMMARY"

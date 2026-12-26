@@ -6,7 +6,15 @@
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
-  "include": ["server.ts", "src/online-match.ts", "src/game.ts", "src/powerups.ts"]
+  "include": [
+    "server.ts",
+    "server",
+    "src/online-match.ts",
+    "src/game.ts",
+    "src/powerups.ts"
+  ]
 }

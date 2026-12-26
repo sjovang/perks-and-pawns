@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Match } from '../src/online-match';
+import { Match, type MatchEvent } from '../src/online-match';
 
 function started() {
   const game = new Match();
@@ -46,5 +46,41 @@ describe('multiplayer match', () => {
     expect(game.phase).toBe('playing');
     expect(game.view('white').board[0][0]?.type).toBe('rook');
     expect(game.view('black').board[7][0]).toBeNull();
+  });
+
+  it('round-trips a JSON snapshot, including the reveal set, without changing either view', () => {
+    const game = started();
+    game.act('white', { type: 'move', from: [6, 4], to: [4, 4] });
+    game.reveal.add('0,0');
+    const restored = Match.fromSnapshot(JSON.parse(JSON.stringify(game.toSnapshot())));
+    expect(restored.toSnapshot()).toEqual(game.toSnapshot());
+    expect(restored.view('white')).toEqual(game.view('white'));
+    expect(restored.view('black')).toEqual(game.view('black'));
+    expect(() => Match.fromSnapshot({ ...game.toSnapshot(), version: 99 as 1 })).toThrow(/version/);
+  });
+
+  it('records accepted actions as events and leaves state unchanged when an action is rejected', () => {
+    const game = new Match();
+    expect(game.act('white', { type: 'setup', interval: 6 })).toEqual([{ type: 'setup', side: 'white', interval: 6, draft: game.draft }]);
+    expect(game.act('white', { type: 'ban', id: game.draft[0] })).toEqual([{ type: 'ban', side: 'white', power: game.draft[0] }]);
+    game.act('black', { type: 'ban', id: game.draft[1] });
+    const before = game.toSnapshot();
+    expect(() => game.act('white', { type: 'move', from: [6, 4], to: [3, 4] })).toThrow();
+    expect(game.toSnapshot()).toEqual(before);
+    const events = game.act('white', { type: 'move', from: [6, 4], to: [4, 4] });
+    expect(events).toEqual([{ type: 'move', side: 'white', from: [6, 4], requested: [4, 4], to: [4, 4], capture: null, promoted: false }]);
+  });
+
+  it('records the result when a game ends', () => {
+    const game = started();
+    const events: MatchEvent[] = [];
+    events.push(...game.act('white', { type: 'move', from: [6, 5], to: [5, 5] }));
+    events.push(...game.act('black', { type: 'move', from: [1, 4], to: [3, 4] }));
+    events.push(...game.act('white', { type: 'move', from: [6, 6], to: [4, 6] }));
+    events.push(...game.act('black', { type: 'move', from: [0, 3], to: [4, 7] }));
+    expect(game.phase).toBe('over');
+    expect(game.result).toEqual({ winner: 'black', reason: 'checkmate' });
+    expect(events.at(-1)).toEqual({ type: 'finished', winner: 'black', reason: 'checkmate' });
+    expect(Match.fromSnapshot(game.toSnapshot()).result).toEqual(game.result);
   });
 });

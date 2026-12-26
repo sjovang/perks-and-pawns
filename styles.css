@@ -18,7 +18,7 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 3px soli
 .brand { color: inherit; text-decoration: none; display: flex; align-items: center; gap: 11px; }
 .brand-mark { width: 36px; height: 36px; display: grid; place-items: center; color: #342831; background: var(--accent); }
 .brand-mark svg { width: 25px; height: 25px; }
-.brand-name { font-size: 17px; font-weight: 700; letter-spacing: -.04em; }
+.brand-name { font-size: 16px; font-weight: 700; line-height: 1; letter-spacing: .1em; white-space: nowrap; }
 .brand-name > span { color: var(--accent); }
 .text-button { min-height: 44px; padding: 0 12px; border: 0; background: transparent; color: #e3cfc3; font-size: 14px; font-weight: 600; }
 .text-button:hover { color: #fff3da; background: #49363e; }

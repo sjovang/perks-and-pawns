@@ -35,6 +35,7 @@ let remote: RemoteView | null = null;
 let roomId = new URLSearchParams(location.search).get('game');
 let secret = roomId ? localStorage.getItem(`night-gambit:${roomId}`) : null;
 let sending = false;
+let polling: number | undefined;
 let requestGeneration = 0;
 let movingAnimation: Animation | null = null;
 let moveVersion = 0;
@@ -493,8 +494,8 @@ async function request(path: string, method = 'GET', data?: unknown) {
     body: data ? JSON.stringify(data) : undefined,
     cache: 'no-store',
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'Unable to reach the game.');
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(new Error(result.error || 'Unable to reach the game.'), { status: response.status });
   return result;
 }
 
@@ -528,6 +529,7 @@ async function refresh(force = false) {
     if (generation !== requestGeneration) return;
     const changed = !remote || JSON.stringify(next) !== JSON.stringify(remote);
     remote = next;
+    if (next.phase === 'over') stopPolling();
     element<HTMLElement>('#connection-status').textContent = !next.joined ? 'Waiting for your opponent to join.' : next.online ? 'Opponent connected' : 'Opponent disconnected — waiting for them to return.';
     element<HTMLElement>('#your-seat').textContent = `You are ${next.side}.`;
     if (!changed) return;
@@ -553,8 +555,15 @@ async function refresh(force = false) {
     }
     render();
   } catch (error) {
+    // The game expired or this seat is no longer valid; further polling cannot recover.
+    if ([401, 404].includes((error as { status?: number }).status ?? 0)) stopPolling();
     showError(error);
   }
+}
+
+function stopPolling() {
+  clearInterval(polling);
+  polling = undefined;
 }
 
 async function start() {
@@ -575,7 +584,8 @@ async function start() {
     invite.searchParams.set('game', roomId);
     element<HTMLInputElement>('#invite-link').value = invite.href;
     await refresh();
-    setInterval(() => { void refresh(); }, 1500);
+    stopPolling();
+    if (remote?.phase !== 'over') polling = window.setInterval(() => { void refresh(); }, 1500);
   } catch (error) {
     element<HTMLElement>('#lobby').hidden = false;
     element<HTMLElement>('.game').hidden = true;

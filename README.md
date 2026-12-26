@@ -1,19 +1,29 @@
-# Night Gambit
+# Pawns&Perks
 
 A browser-based chess variant with fog of war and power-ups. Built with TypeScript and native browser APIs; Vite provides the development server and build.
 
 ## Getting started
 
-Install Node.js 20.19+ or 22.12+, then run:
+Install Node.js 22.12+ and PostgreSQL 16+. Games are stored in PostgreSQL, so the server needs a database even in development. On macOS you can run one with Apple's [`container`](https://github.com/apple/container) CLI:
 
 ```sh
+container run -d --name game-pg -e POSTGRES_PASSWORD=devpass -e POSTGRES_DB=game -p 127.0.0.1:5432:5432 docker.io/library/postgres:16-alpine
+export DATABASE_URL=postgres://postgres:devpass@127.0.0.1:5432/game DATABASE_SSL=disable
 npm install
 npm run dev
 ```
 
-Open the printed URL, create a game, and send the invite link to a friend. The creator plays white and the invited player plays black. Both players need access to the same running server: `localhost` links work only on the host computer, so remote play requires deploying the server at a publicly reachable HTTPS address (or using a suitable secure tunnel). Anyone with the invite link can claim the second seat, so share it privately.
+`npm run dev` applies database migrations on start. Open the printed URL, create a game, and send the invite link to a friend. The creator plays white and the invited player plays black. Both players need access to the same running server: `localhost` links work only on the host computer. See [docs/deployment.md](docs/deployment.md) for the Azure beta.
 
-Each seat is remembered in that browser's local storage; reopening the game link in the same browser reconnects to that seat. Clearing browser data loses access to that seat. Games are held in server memory, expire after 24 hours of inactivity, and are lost on server restart. This is a single-server setup, not a persistent or horizontally scaled service. For a production build, run `npm run build` followed by `npm start`; set `PORT` to choose the listening port. Terminate TLS at a reverse proxy when hosting publicly.
+### Games, links and retention
+
+There are no accounts. Anyone with an invite link can claim the empty second seat, so share it privately. Each seat is remembered in that browser's local storage; reopening the game link in the same browser reconnects to that seat. Clearing browser data loses access to that seat. The server stores only a SHA-256 digest of each seat token.
+
+Games survive server restarts and redeployments. An unfinished game is deleted after 24 hours without activity. Finished games and their move history are kept on the server indefinitely, but are not shown in the interface; a player's access to a finished game ends after 24 hours without opening it.
+
+### Running a production build
+
+`npm run build` type-checks and builds the client into `dist/` and the server into `dist-server/`. `npm run migrate` applies migrations (and, when `APP_DB_USER` and `APP_DB_PASSWORD` are set, creates or updates a least-privilege runtime role), then `npm start` serves the game. Configure the database with `DATABASE_URL` or the standard `PGHOST`, `PGUSER`, `PGPASSWORD` and `PGDATABASE` variables; TLS with certificate verification is required unless `DATABASE_SSL=disable`. Set `PORT` to choose the listening port and `TRUST_PROXY=true` behind a trusted reverse proxy. `/healthz` reports liveness and `/readyz` reports whether the database is reachable and migrated. `npm run cleanup` removes expired games and is scheduled hourly in Azure. The `Dockerfile` builds the same server as a non-root container image.
 
 Click a movable piece and then a highlighted destination, or drag the piece there using a mouse or touch. You can select a different piece before making a move; invalid attempts or cancelled drops do not end your turn. Both input methods use the same move and fog rules. A piece with no legal moves cannot be selected, including a king with no safe destinations or a piece that cannot resolve check.
 
@@ -37,4 +47,4 @@ Expansion adds a square on each side and moves existing pieces and captured-pawn
 
 This is a variant rather than a complete tournament chess implementation. It enforces check and adjudicates checkmate and stalemate, with automatic queen promotion. En passant is available immediately after an opposing pawn advances two squares. Castling requires an unmoved original king and rook, an empty path, and a king that is not in check or moving through or into check; these rights survive board expansion.
 
-Run the tests with `npm test`. Run `npm run build` to type-check and create a production build in `dist/`; `npm run preview` serves that build locally.
+Run the tests with `npm test`. The PostgreSQL integration tests run only when `TEST_DATABASE_URL` points at a role that can create databases, for example `TEST_DATABASE_URL=postgres://postgres:devpass@127.0.0.1:5432/postgres npm test`; each run creates and drops its own database.

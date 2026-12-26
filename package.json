@@ -1,22 +1,32 @@
 {
-  "name": "night-gambit",
+  "name": "pawns-and-perks",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts --dev",
-    "build": "tsc -b && tsc -p tsconfig.server.json && vite build",
-    "preview": "tsx server.ts",
-    "start": "tsx server.ts",
-    "test": "vitest run"
+    "build": "tsc -b && tsc -p tsconfig.server.json && vite build && npm run build:server",
+    "build:server": "esbuild server.ts server/cli.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outdir=dist-server --entry-names=[name] --out-extension:.js=.mjs",
+    "preview": "node dist-server/server.mjs",
+    "start": "node dist-server/server.mjs",
+    "migrate": "tsx server/cli.ts migrate",
+    "cleanup": "tsx server/cli.ts cleanup",
+    "test": "vitest run",
+    "test:integration": "vitest run tests/integration"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
     "typescript": "~5.9.3",
     "vite": "^7.2.0",
     "vitest": "^4.0.0"
   },
   "dependencies": {
-    "@types/node": "^26.6.12",
-    "tsx": "^4.23.16"
+    "pg": "^8.23.1"
+  },
+  "engines": {
+    "node": ">=22.12"
   }
 }
