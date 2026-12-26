@@ -2,7 +2,7 @@ import { createPool, ensureAppRole, migrate } from './db';
 import { GameStore } from './store';
 
 const command = process.argv[2];
-const pool = createPool({ max: 2, applicationName: `pawns-and-perks-${command}` });
+const pool = createPool({ max: 2, applicationName: `perks-and-pawns-${command}` });
 
 try {
   if (command === 'migrate') {

@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { latestSchemaVersion } from './db';
-import { Match, type MatchAction, type MatchEvent, type MatchView } from '../src/online-match';
+import { Match, type MatchAction, type MatchEvent, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
 import type { Side } from '../src/game';
+import { squareName } from '../src/powerups';
 
 export class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -22,7 +23,30 @@ const newToken = () => randomBytes(24).toString('base64url');
 const digest = (token: string) => createHash('sha256').update(token).digest();
 type EventRow = { type: string; side?: Side | null } & Record<string, unknown>;
 
-export type PlayerView = MatchView & { joined: boolean; online: boolean };
+export type MoveLogEntry = { side: Side; from: string | null; to: string | null };
+export type PlayerView = MatchView & { joined: boolean; online: boolean; moves: MoveLogEntry[] };
+export type ConfirmedMove = Pick<MoveEvent, 'from' | 'to'> & { boardSize: number };
+export type ActionResult = { ok: true; move?: ConfirmedMove };
+
+type HistoryEvent = MoveEvent | { type: 'power'; power: 'expand' };
+
+function moveLog(events: HistoryEvent[], side: Side): MoveLogEntry[] {
+  const moves: MoveLogEntry[] = [];
+  let boardSize = 8;
+  for (const event of events) {
+    if (event.type === 'power') {
+      boardSize = 10;
+      continue;
+    }
+    const own = event.side === side;
+    moves.push({
+      side: event.side,
+      from: own || event.opponentVisibility?.from ? squareName(boardSize, ...event.from) : null,
+      to: own || event.opponentVisibility?.to ? squareName(boardSize, ...event.to) : null,
+    });
+  }
+  return moves;
+}
 
 export class GameStore {
   constructor(private readonly pool: pg.Pool) {}
@@ -88,12 +112,22 @@ export class GameStore {
 
   /** Reads a player's fog-filtered view without locking the game; records presence at a coalesced cadence. */
   async view(id: string, token: string): Promise<PlayerView> {
-    const { rows } = await this.pool.query(
-      `SELECT g.snapshot, g.status,
+    const { rows } = await this.pool.query<{
+      snapshot: MatchSnapshot; expired: boolean; side: Side | null; seat_expired: boolean | null;
+      joined: boolean; online: boolean; history: HistoryEvent[];
+    }>(
+      `SELECT g.snapshot,
               g.status <> 'finished' AND g.last_activity_at < now() - $3::interval AS expired,
               s.side, s.last_seen_at < now() - $3::interval AS seat_expired,
               EXISTS (SELECT 1 FROM game_seats b WHERE b.game_id = g.id AND b.side = 'black') AS joined,
-              EXISTS (SELECT 1 FROM game_seats o WHERE o.game_id = g.id AND o.side <> s.side AND o.last_seen_at > now() - $4::interval) AS online
+              EXISTS (SELECT 1 FROM game_seats o WHERE o.game_id = g.id AND o.side <> s.side AND o.last_seen_at > now() - $4::interval) AS online,
+              ARRAY(
+                SELECT e.payload FROM game_events e
+                WHERE e.game_id = g.id AND s.last_seen_at >= now() - $3::interval
+                  AND (g.status = 'finished' OR g.last_activity_at >= now() - $3::interval)
+                  AND (e.type = 'move' OR (e.type = 'power' AND e.payload->>'power' = 'expand'))
+                ORDER BY e.seq
+              ) AS history
        FROM games g LEFT JOIN game_seats s ON s.game_id = g.id AND s.token_hash = $2
        WHERE g.id = $1`,
       [id, digest(token), INACTIVITY, PRESENCE],
@@ -109,13 +143,15 @@ export class GameStore {
        WHERE id = $1 AND status <> 'finished' AND last_activity_at < now() - $4::interval`,
       [id, row.side, SEAT_HEARTBEAT, GAME_HEARTBEAT],
     );
-    const side = row.side as Side;
-    return { ...Match.fromSnapshot(row.snapshot).view(side), joined: row.joined, online: row.online };
+    return {
+      ...Match.fromSnapshot(row.snapshot).view(row.side),
+      joined: row.joined, online: row.online, moves: moveLog(row.history, row.side),
+    };
   }
 
   /** Applies an action atomically: the game row is locked, and the snapshot and its events commit together. */
-  async act(id: string, token: string, action: MatchAction): Promise<void> {
-    await this.transaction(async client => {
+  async act(id: string, token: string, action: MatchAction): Promise<ActionResult> {
+    return this.transaction(async client => {
       const game = await client.query(
         `SELECT snapshot, status <> 'finished' AND last_activity_at < now() - $2::interval AS expired FROM games WHERE id = $1 FOR UPDATE`,
         [id, INACTIVITY],
@@ -146,6 +182,8 @@ export class GameStore {
       );
       await client.query('UPDATE game_seats SET last_seen_at = now() WHERE game_id = $1 AND side = $2', [id, seat.side]);
       await this.appendEvents(client, id, events.map(event => ({ side: null, ...event })));
+      const move = events.find(event => event.type === 'move' && event.side === seat.side);
+      return move?.type === 'move' ? { ok: true, move: { from: move.from, to: move.to, boardSize: snapshot.board.length } } : { ok: true };
     });
   }
 

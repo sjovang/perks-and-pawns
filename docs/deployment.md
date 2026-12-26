@@ -11,7 +11,7 @@ The beta runs in one resource group in Sweden Central (`swedencentral`):
 | Log Analytics | 30-day retention with a 0.3 GB daily cap. |
 | Budget and alerts (optional) | USD 50 monthly budget (50%, 80% actual; 100% forecast) and a PostgreSQL storage alert, sent to `ALERT_EMAIL`. |
 
-Everything is defined in [`infra/main.bicep`](../infra/main.bicep). `appName` (default `pawns-and-perks`) is the only value used to derive resource names.
+Everything is defined in [`infra/main.bicep`](../infra/main.bicep). `appName` (default `perks-and-pawns`) is the only value used to derive resource names. If you already deployed the beta, retain its original `APP_NAME` to target the existing resources.
 
 ## Cost assumptions
 
@@ -24,7 +24,7 @@ Prices and quotas were not checked against a specific subscription. Budget alert
 1. Create the resource group and register providers:
 
    ```sh
-   az group create -n rg-pawns-and-perks-beta -l swedencentral
+   az group create -n rg-perks-and-pawns-beta -l swedencentral
    for ns in Microsoft.App Microsoft.ContainerRegistry Microsoft.DBforPostgreSQL Microsoft.KeyVault Microsoft.Network Microsoft.OperationalInsights Microsoft.Insights Microsoft.Consumption; do az provider register -n $ns; done
    ```
 

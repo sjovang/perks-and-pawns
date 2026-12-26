@@ -5,7 +5,7 @@ targetScope = 'resourceGroup'
 @description('Lowercase name used to derive resource names.')
 @minLength(3)
 @maxLength(20)
-param appName string = 'pawns-and-perks'
+param appName string = 'perks-and-pawns'
 
 param location string = 'swedencentral'
 
@@ -15,7 +15,7 @@ param deployWorkloads bool = true
 @description('Create the web app. The first release sets this to false until migrations have run.')
 param deployApp bool = true
 
-@description('Image for the migration and cleanup jobs, e.g. myacr.azurecr.io/pawns-and-perks@sha256:...')
+@description('Image for the migration and cleanup jobs, e.g. myacr.azurecr.io/perks-and-pawns@sha256:...')
 param image string = ''
 
 @description('Image for the web app. The release workflow passes the currently serving image so infrastructure changes do not roll out code; defaults to image.')

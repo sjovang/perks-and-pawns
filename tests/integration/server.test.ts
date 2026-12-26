@@ -94,11 +94,13 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const white = (await call(a.url, '/api/rooms', { method: 'POST' })).body;
     const black = (await call(b.url, `/api/rooms/${white.id}/join`, { method: 'POST' })).body;
     expect(black.side).toBe('black');
-    expect((await call(a.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: white.token, body: { type: 'setup', interval: 8 } })).status).toBe(200);
+    expect(await call(a.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: white.token, body: { type: 'setup', interval: 8 } })).toEqual({ status: 200, body: { ok: true } });
     const draft: string[] = (await call(b.url, `/api/rooms/${white.id}`, { token: black.token })).body.draft;
     await call(b.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: white.token, body: { type: 'ban', id: draft[0] } });
     await call(a.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: black.token, body: { type: 'ban', id: draft[1] } });
-    expect((await call(b.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: white.token, body: { type: 'move', from: [6, 4], to: [4, 4] } })).status).toBe(200);
+    expect(await call(b.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: white.token, body: { type: 'move', from: [6, 4], to: [4, 4] } })).toEqual({
+      status: 200, body: { ok: true, move: { from: [6, 4], to: [4, 4], boardSize: 8 } },
+    });
 
     await stopInstance(a);
     await stopInstance(b);
@@ -111,6 +113,8 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(whiteView.board[0][0]).toBeNull();
     expect(blackView.board[7][0]).toBeNull();
     expect(blackView.board[4][4]).toBeNull();
+    expect(whiteView.moves).toEqual([{ side: 'white', from: 'e2', to: 'e4' }]);
+    expect(blackView.moves).toEqual([{ side: 'white', from: null, to: null }]);
 
     const events = await db.query('SELECT seq, type, side FROM game_events WHERE game_id = $1 ORDER BY seq', [white.id]);
     expect(events.rows.map(row => [row.seq, row.type, row.side])).toEqual([
@@ -118,6 +122,71 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     ]);
     const stored = await db.query('SELECT token_hash FROM game_seats WHERE game_id = $1', [white.id]);
     expect(stored.rows.map(row => row.token_hash.toString())).not.toContain(white.token);
+  });
+
+  it('returns only the mover’s committed landing when fog shortens a capture', async () => {
+    const server = await startInstance();
+    const white = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${white.id}`;
+    const black = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const board = Array.from({ length: 8 }, () => Array<{ side: string; type: string } | null>(8).fill(null));
+    board[7][0] = { side: 'white', type: 'king' };
+    board[7][3] = { side: 'white', type: 'queen' };
+    board[4][3] = { side: 'black', type: 'rook' };
+    board[0][7] = { side: 'black', type: 'king' };
+    await db.query(`UPDATE games SET snapshot = snapshot || $2::jsonb WHERE id = $1`, [white.id, JSON.stringify({ board, phase: 'playing' })]);
+    expect((await call(server.url, room, { token: white.token })).body.board[4][3]).toBeNull();
+
+    const action = (token: string) => call(server.url, `${room}/action`, {
+      method: 'POST', token, body: { type: 'move', from: [7, 3], to: [2, 3] },
+    });
+    expect(await action(white.token)).toEqual({
+      status: 200, body: { ok: true, move: { from: [7, 3], to: [4, 3], boardSize: 8 } },
+    });
+    const rejected = await action(black.token);
+    expect(rejected.status).toBe(400);
+    expect(rejected.body).not.toHaveProperty('move');
+    const whiteView = (await call(server.url, room, { token: white.token })).body;
+    expect(whiteView.board[4][3]).toEqual({ side: 'white', type: 'queen' });
+    expect(whiteView.notice).toBe('Move stopped at d4.');
+    const blackView = (await call(server.url, room, { token: black.token })).body;
+    expect(blackView).not.toHaveProperty('move');
+    expect(blackView.notice).toBe('');
+    expect(blackView.moves).toEqual([{ side: 'white', from: null, to: null }]);
+  });
+
+  it('shows only visible opponent squares and preserves the coordinates used before expansion', async () => {
+    const server = await startInstance();
+    const white = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${white.id}`;
+    const black = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const act = async (token: string, body: unknown) => {
+      expect((await call(server.url, `${room}/action`, { method: 'POST', token, body })).status).toBe(200);
+    };
+    const view = (token: string) => call(server.url, room, { token });
+    await act(white.token, { type: 'setup', interval: 6 });
+    const { draft, moves } = (await view(white.token)).body;
+    expect(moves).toEqual([]);
+    await act(white.token, { type: 'ban', id: draft[0] });
+    await act(black.token, { type: 'ban', id: draft[1] });
+    await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] });
+    await act(black.token, { type: 'move', from: [1, 3], to: [3, 3] });
+    const firstMoves = [
+      { side: 'white', from: 'e2', to: 'e4' },
+      { side: 'black', from: null, to: 'd5' },
+    ];
+    expect((await view(white.token)).body.moves).toEqual(firstMoves);
+
+    // Supply the expansion choice directly so this doesn't depend on a random offer.
+    await db.query(`UPDATE games SET snapshot = snapshot || '{"phase":"choice","offered":["expand"]}'::jsonb WHERE id = $1`, [white.id]);
+    await act(white.token, { type: 'power', id: 'expand' });
+    await act(white.token, { type: 'move', from: [7, 1], to: [6, 1] });
+    expect((await view(white.token)).body.moves).toEqual([...firstMoves, { side: 'white', from: 'b3', to: 'b4' }]);
+
+    // Old events lack a record of what the opponent saw.
+    await db.query(`UPDATE game_events SET payload = payload - 'opponentVisibility' WHERE game_id = $1 AND type = 'move' AND side = 'black'`, [white.id]);
+    expect((await view(white.token)).body.moves[1]).toEqual({ side: 'black', from: null, to: null });
+    expect((await view(black.token)).body.moves[1]).toEqual({ side: 'black', from: 'd7', to: 'd5' });
   });
 
   it('serializes racing joins and moves, and rejected actions change nothing', async () => {

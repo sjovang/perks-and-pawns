@@ -1,7 +1,10 @@
 import '../styles.css';
 import { type Board, type Piece, type PieceType, type Side, type Square } from './game';
+import { isAreaPower, previewPowerArea, radarOptions, reconcilePowerStage, type BoardPowerTarget, type PowerStage } from './power-interaction';
 import { powers, squareName, type PowerId } from './powerups';
-import type { MatchAction, MatchView } from './online-match';
+import type { MatchAction } from './online-match';
+import type { ActionResult, ConfirmedMove, GameStore, MoveLogEntry, PlayerView } from '../server/store';
+import { canAnimateLanding, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
 
 function element<T extends Element>(selector: string): T {
   const result = document.querySelector<T>(selector);
@@ -10,11 +13,40 @@ function element<T extends Element>(selector: string): T {
 }
 
 const boardElement = element<HTMLDivElement>('#board');
+const boardViewport = element<HTMLDivElement>('#board-viewport');
+const boardFrame = element<HTMLDivElement>('#board-frame');
+const boardRanks = element<HTMLDivElement>('#board-ranks');
+const boardFiles = element<HTMLDivElement>('#board-files');
+const boardTools = element<HTMLDivElement>('#board-tools');
+const precisionButton = element<HTMLButtonElement>('#board-precision');
+const precisionHint = element<HTMLParagraphElement>('#board-precision-hint');
+const moveLayer = element<HTMLDivElement>('#board-move-layer');
+const moveFeedback = element<HTMLParagraphElement>('#board-move-feedback');
+const precisionWidth = 480;
 const dialog = element<HTMLDialogElement>('#info-dialog');
 const powerDialog = element<HTMLDialogElement>('#power-dialog');
 const powerCards = element<HTMLDivElement>('#power-cards');
 const targetPrompt = element<HTMLElement>('#power-target-prompt');
 const setupPanel = element<HTMLDivElement>('#game-setup');
+const lobby = element<HTMLElement>('#lobby');
+const game = element<HTMLElement>('.game');
+const statusHeading = element<HTMLHeadingElement>('#game-status');
+const connectionStatus = element<HTMLElement>('#connection-status');
+const notices = element<HTMLElement>('#room-notices');
+const recoveryPanel = element<HTMLElement>('#room-recovery');
+const retryButton = element<HTMLButtonElement>('#retry-room');
+const createButton = element<HTMLButtonElement>('#create-game');
+const invitePanel = element<HTMLDetailsElement>('#room-invite');
+const inviteLink = element<HTMLInputElement>('#invite-link');
+const inviteFeedback = element<HTMLElement>('#invite-feedback');
+const setupInterval = element<HTMLSelectElement>('#power-interval');
+const setupStart = element<HTMLButtonElement>('#setup-start');
+const banConfirm = element<HTMLButtonElement>('#ban-confirm');
+const powerResume = element<HTMLDivElement>('#power-resume');
+const powerResumeButton = element<HTMLButtonElement>('#power-resume-button');
+const powerQuadrants = element<HTMLDivElement>('#power-quadrants');
+const powerActivation = element<HTMLDivElement>('#power-activation');
+const powerActivate = element<HTMLButtonElement>('#power-activate');
 let board: Board;
 let turn: Side;
 let selected: Square | null;
@@ -25,20 +57,26 @@ let moveNotice: string;
 let banned: PowerId[];
 let draft: PowerId[];
 let offered: PowerId[];
-let pendingPower: PowerId | null;
-let targetChoices: { square: Square; value: string }[];
-let targetHints: Set<string>;
-let phase: 'setup' | 'ban' | 'choice' | 'target' | 'playing';
 let interval = 6;
-type RemoteView = MatchView & { joined: boolean; online: boolean };
-let remote: RemoteView | null = null;
+let pendingPower: PowerId | null;
+let targetChoices: BoardPowerTarget[];
+let targetHints = new Set<string>();
+let selectedPowerTarget: string | null = null;
+let powerStage: PowerStage | null = null;
+let phase: 'setup' | 'ban' | 'choice' | 'target' | 'playing';
+let remote: PlayerView | null = null;
 let roomId = new URLSearchParams(location.search).get('game');
 let secret = roomId ? localStorage.getItem(`night-gambit:${roomId}`) : null;
 let sending = false;
+let starting = false;
 let polling: number | undefined;
 let requestGeneration = 0;
-let movingAnimation: Animation | null = null;
-let moveVersion = 0;
+let cancelLanding: (() => void) | null = null;
+let pendingLanding: { move: ConfirmedMove; before: { size: number; side: Side; moveCount: number } } | null = null;
+let landingNotice: { message: string; moveCount: number } | null = null;
+let boardFocus: Square | null = null;
+let renderedSize = 0;
+let renderedSide: Side | undefined;
 let isMoving = false;
 let drag: {
   pointerId: number;
@@ -82,11 +120,6 @@ const sprites: Record<PieceType, { body: string; highlight: string; detail: stri
   },
 };
 
-type DialogContent = [string, string, string, string];
-const powerInfo: Record<string, DialogContent> = {
-  help: ['FIELD MANUAL / 01', '✳', 'INTO THE FOG', 'Invite a friend with your game link. Click or drag a movable piece to a highlighted square. Use Space and the arrow keys to play with a keyboard. You cannot leave your king in check, even from an unseen attacker. A ! warns of an unseen threat; a + marks an unseen opponent under attack. Sliding pieces capture the first unseen enemy along their path; pawns stop before forward blockers.'],
-};
-
 function sprite(piece: Piece): string {
   const { body, highlight, detail } = sprites[piece.type];
   const fill = piece.side === 'white' ? '#fff3da' : '#40364a';
@@ -103,16 +136,13 @@ function sprite(piece: Piece): string {
 
 function clearInteraction() {
   cancelDrag();
-  moveVersion++;
-  movingAnimation?.cancel();
-  movingAnimation = null;
-  isMoving = false;
+  cancelLanding?.();
+  pendingLanding = null;
+  landingNotice = null;
   selected = null;
   possibleMoves = [];
   lastMove = [];
-  pendingPower = null;
-  targetChoices = [];
-  targetHints = new Set();
+  resetPowerTarget();
   if (powerDialog.open) powerDialog.close();
 }
 
@@ -121,54 +151,175 @@ function setPowerHeading(title: string, description: string) {
   element<HTMLElement>('#power-description').textContent = description;
 }
 
-function showSetup() {
-  setPowerHeading('Set up your game', 'Choose how often each player receives a power-up. Both players will then ban one of five cards.');
-  powerCards.replaceChildren();
-  setupPanel.hidden = false;
-  if (!powerDialog.open) powerDialog.showModal();
-  element<HTMLSelectElement>('#power-interval').focus();
-}
+const resumeLabels = { setup: 'Resume game setup', ban: 'Resume power ban', choice: 'Resume power choice' };
 
-function showPowerCards() {
-  setupPanel.hidden = true;
-  powerCards.hidden = false;
-  const banning = phase === 'ban';
-  setPowerHeading(banning ? `${banned.length === 0 ? 'White' : 'Black'}: ban a power` : `${turn === 'white' ? 'White' : 'Black'}: choose a power`,
-    banning ? 'Choose one card to remove from this game. Each player bans a different card.' : 'Choose one card to activate before making your regular move.');
+function renderPowerChoice(stage: PowerStage) {
+  const setup = stage.kind === 'setup';
+  const banning = stage.kind === 'ban';
+  setupPanel.hidden = setupStart.hidden = !setup;
+  banConfirm.hidden = !banning;
+  powerCards.hidden = setup;
+  powerCards.dataset.kind = stage.kind;
   powerCards.replaceChildren();
+  if (setup) {
+    setPowerHeading('Set up your game', 'Choose how often each player receives a power-up. Then each player bans a card.');
+    setupInterval.value = String(interval);
+    return;
+  }
+  setPowerHeading(banning ? `${banned.length === 0 ? 'White' : 'Black'}: ban a power` : `${turn === 'white' ? 'White' : 'Black'}: choose a power`,
+    banning ? 'Compare the five powers, then confirm one to remove from this game.' : 'Choose one power to use before making your regular move.');
   for (const id of banning ? draft : offered) {
     const power = powers.find(item => item.id === id)!;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'power-card';
+    button.dataset.power = id;
     button.disabled = banning && banned.includes(id);
+    const heading = document.createElement('span');
+    heading.className = 'power-card-heading';
     const title = document.createElement('strong');
-    title.textContent = power.name + (button.disabled ? ' · Banned' : '');
+    title.textContent = power.name;
+    heading.append(title);
+    if (banning) {
+      const badge = document.createElement('span');
+      badge.className = 'power-card-state';
+      if (button.disabled) badge.textContent = 'Banned by White';
+      else {
+        badge.textContent = 'Selected';
+        badge.setAttribute('aria-hidden', 'true');
+      }
+      heading.append(badge);
+    }
     const description = document.createElement('span');
     description.textContent = power.description;
-    button.append(title, description);
+    button.append(heading, description);
     button.addEventListener('click', () => {
-      if (phase === 'ban') {
-        void sendAction({ type: 'ban', id });
+      if (powerStage !== stage || stage.mode !== 'dialog' || stage.pending || sending) return;
+      if (banning) {
+        stage.ban = id;
+        stage.error = '';
+        updatePowerControls();
       } else {
         const choices = remote?.targets[id] ?? [];
-        if (choices.length) {
-          beginPowerTarget(id);
-        } else activatePower(id);
+        if (choices.length) beginPowerTarget(id, choices);
+        else void submitPowerAction({ type: 'power', id });
       }
     });
     powerCards.appendChild(button);
   }
-  powerCards.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+}
+
+function setPowerButtonPending(button: HTMLButtonElement, pending: boolean) {
+  if (pending) button.setAttribute('aria-disabled', 'true');
+  else button.removeAttribute('aria-disabled');
+}
+
+function updatePowerControls() {
+  const stage = powerStage;
+  const pending = stage?.pending ?? false;
+  const targeting = stage?.mode === 'target';
+  const previewing = targeting && isAreaPower(pendingPower);
+  const error = stage?.error ?? '';
+  powerResume.hidden = stage?.mode !== 'review';
+  if (stage) powerResumeButton.textContent = resumeLabels[stage.kind];
+  targetPrompt.hidden = !targeting;
+  powerActivation.hidden = !previewing;
+  setupInterval.disabled = pending;
+  setupStart.textContent = pending && stage?.kind === 'setup' ? 'Saving setup…' : 'Continue to bans';
+  setPowerButtonPending(setupStart, pending);
+  banConfirm.disabled = !stage?.ban;
+  banConfirm.textContent = pending && stage?.kind === 'ban' ? 'Confirming…' : 'Confirm ban';
+  setPowerButtonPending(banConfirm, pending);
+  for (const card of powerCards.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')) {
+    if (stage?.kind === 'ban') card.setAttribute('aria-pressed', String(card.dataset.power === stage.ban));
+    setPowerButtonPending(card, pending);
+  }
+  if (previewing) {
+    const power = powers.find(({ id }) => id === pendingPower)!;
+    powerActivate.textContent = pending ? 'Activating…' : `Activate ${power.name}`;
+    powerActivate.disabled = selectedPowerTarget === null;
+    setPowerButtonPending(powerActivate, pending);
+    for (const button of powerQuadrants.querySelectorAll<HTMLButtonElement>('button')) {
+      button.setAttribute('aria-pressed', String(button.value === selectedPowerTarget));
+      setPowerButtonPending(button, pending);
+    }
+  }
+  setPowerButtonPending(element<HTMLButtonElement>('#power-back'), pending);
+  element<HTMLElement>('#power-error').textContent = targeting ? '' : error;
+  element<HTMLElement>('#power-target-error').textContent = targeting && !previewing ? error : '';
+  element<HTMLElement>('#power-activation-error').textContent = previewing ? error : '';
+}
+
+function openPowerChoice(returnTo?: PowerId) {
+  if (!powerStage) return;
+  powerStage.mode = 'dialog';
+  updatePowerControls();
+  if (!powerDialog.open) powerDialog.showModal();
+  if (powerStage.kind === 'setup') (setupInterval.disabled ? setupStart : setupInterval).focus();
+  else {
+    const id = returnTo ?? powerStage.ban;
+    const card = id ? powerCards.querySelector<HTMLButtonElement>(`[data-power="${id}"]:not(:disabled)`) : null;
+    (card ?? powerCards.querySelector<HTMLButtonElement>('button:not(:disabled)'))?.focus();
+  }
+}
+
+function reviewBoard() {
+  if (powerStage?.mode !== 'dialog' || !powerDialog.open) return;
+  powerStage.mode = 'review';
+  powerDialog.close();
+  updatePowerControls();
+  powerResumeButton.focus();
+}
+
+function resetPowerTarget() {
+  pendingPower = null;
+  targetChoices = [];
+  targetHints.clear();
+  selectedPowerTarget = null;
+}
+
+function syncPowerPhase(next: PlayerView) {
+  const previous = powerStage;
+  powerStage = reconcilePowerStage(previous, roomId, next);
+  phase = powerStage?.mode === 'target' ? 'target' : next.phase === 'over' ? 'playing' : next.phase;
+  if (powerStage === previous) return false;
+  if (powerDialog.open) powerDialog.close();
+  resetPowerTarget();
+  if (powerStage) renderPowerChoice(powerStage);
+  updatePowerControls();
+  return !!powerStage;
+}
+
+async function submitPowerAction(action: Exclude<MatchAction, { type: 'move' }>) {
+  const stage = powerStage;
+  if (!stage || stage.pending || sending || !roomId) return;
+  stage.pending = true;
+  stage.error = '';
+  updatePowerControls();
+  await sendAction(action, error => {
+    if (powerStage !== stage) return;
+    const status = (error as { status?: number } | null)?.status;
+    const rejected = status === 400 || status === 409;
+    stage.pending = false;
+    stage.error = rejected ? {
+      setup: 'Could not save this setup. Choose a frequency and try again.',
+      ban: 'Could not confirm this ban. Try again or select another card.',
+      power: 'Could not activate this power. Try again or choose another card.',
+    }[action.type] : status === 401 || status === 404
+      ? 'This game is no longer available from this seat.'
+      : 'Could not reach the game. Check your connection and try again.';
+    updatePowerControls();
+    if (!rejected) showError(error);
+  });
 }
 
 const targetInstructions: Partial<Record<PowerId, string>> = {
   upgrade: 'Choose one of your highlighted pawns to upgrade.',
   sub: 'Choose a highlighted square where one of your pawns was captured.',
-  scout: 'Choose any square to reveal the surrounding 3 × 3 area.',
+  scout: 'Choose a square to preview the 3 × 3 reveal. Then activate Scout.',
   sentry: 'Choose one of your highlighted pieces to reveal the squares it attacks.',
-  radar: 'Choose any square in the quadrant you want to scan.',
-  watch: 'Choose one of your highlighted pieces to reveal the surrounding 5 × 5 area.',
+  radar: 'Choose a quadrant to preview the scan. Radar counts pieces without revealing their positions.',
+  watch: 'Choose a highlighted piece to preview the 5 × 5 reveal. Then activate Night Watch.',
   smoke: 'Choose one of your highlighted pieces to conceal.',
   decoy: 'Choose a highlighted visible empty square for your decoy.',
   fortify: 'Choose one of your highlighted pieces to protect.',
@@ -177,36 +328,138 @@ const targetInstructions: Partial<Record<PowerId, string>> = {
   shift: 'Choose one of your highlighted rooks.',
 };
 
-function beginPowerTarget(id: PowerId) {
+function beginPowerTarget(id: PowerId, choices: BoardPowerTarget[]) {
+  if (!powerStage || !remote) return;
+  powerStage.mode = 'target';
+  powerStage.error = '';
   pendingPower = id;
   phase = 'target';
-  targetChoices = remote?.targets[id] ?? [];
-  targetHints = new Set(targetChoices.map(({ square }) => square.join(',')));
+  targetChoices = choices;
+  targetHints = new Set(id === 'radar' ? [] : choices.map(({ square }) => square.join(',')));
   element<HTMLElement>('#power-target-name').textContent = powers.find(power => power.id === id)!.name;
   element<HTMLElement>('#power-target-instruction').textContent = targetInstructions[id] ?? 'Choose a square on the board.';
-  element<HTMLElement>('#power-target-error').textContent = '';
+  element<HTMLElement>('#power-target-selection').textContent = id === 'radar' ? 'Choose a quadrant to scan.' : 'Choose a square above.';
+  powerQuadrants.hidden = id !== 'radar';
+  powerQuadrants.replaceChildren();
+  if (id === 'radar') {
+    for (const { value, label, position } of radarOptions(choices, remote.side)) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.value = value;
+      const name = document.createElement('strong');
+      const placement = document.createElement('span');
+      name.textContent = label;
+      placement.textContent = position;
+      button.append(name, placement);
+      button.addEventListener('click', () => selectPowerTarget(value));
+      powerQuadrants.append(button);
+    }
+  }
+  updatePowerControls();
   powerDialog.close();
   render();
-  const first = targetHints.values().next().value;
-  if (first) {
-    const [r, c] = first.split(',').map(Number);
-    focusSquare(r, c);
-  }
+  if (id === 'radar') powerQuadrants.querySelector('button')?.focus();
+  else focusSquare(...choices[remote.side === 'black' ? choices.length - 1 : 0].square);
 }
 
 function choosePowerTarget(r: number, c: number) {
-  if (phase !== 'target' || !pendingPower) return;
+  if (powerStage?.mode !== 'target' || powerStage.pending || !pendingPower || pendingPower === 'radar') return;
   const choice = targetChoices.find(({ square }) => square[0] === r && square[1] === c);
   if (!choice) {
-    element<HTMLElement>('#power-target-error').textContent = 'This square cannot be used. Choose another or return to the cards.';
+    powerStage.error = 'This square cannot be used. Choose another or return to the cards.';
+    updatePowerControls();
     return;
   }
-  activatePower(pendingPower, choice.value, [r, c]);
+  selectPowerTarget(choice.value);
 }
 
-function activatePower(id: PowerId, target?: string, targetSquare?: Square) {
-  void targetSquare;
-  void sendAction({ type: 'power', id, target });
+function selectPowerTarget(value: string) {
+  if (!remote || powerStage?.mode !== 'target' || powerStage.pending || !pendingPower) return;
+  const choice = targetChoices.find(target => target.value === value);
+  if (!choice) return;
+  if (!isAreaPower(pendingPower)) {
+    void submitPowerAction({ type: 'power', id: pendingPower, target: value });
+    return;
+  }
+  selectedPowerTarget = value;
+  powerStage.error = '';
+  const count = previewPowerArea(pendingPower, board.length, choice, targetChoices).size;
+  const label = pendingPower === 'radar'
+    ? `${radarOptions(targetChoices, remote.side).find(option => option.value === value)!.label} quadrant`
+    : `${count} squares around ${squareName(board.length, ...choice.square)}`;
+  element<HTMLElement>('#power-target-selection').textContent = `Preview: ${label}.`;
+  updatePowerControls();
+  highlightPowerArea();
+}
+
+function sideName(side: Side): string {
+  return side === 'white' ? 'White' : 'Black';
+}
+
+function setText(element: HTMLElement, text: string) {
+  if (element.textContent !== text) element.textContent = text;
+}
+
+function roomStatus(view: PlayerView): [heading: string, detail: string] {
+  const ownTurn = view.side === view.turn;
+  const opponent = sideName(view.side === 'white' ? 'black' : 'white');
+  if (view.phase === 'over') {
+    const result = view.result;
+    if (!result) return ['Game over', ''];
+    return [result.winner ? `${sideName(result.winner)} wins` : 'Draw', result.reason === 'checkmate' ? 'By checkmate.' : 'By stalemate.'];
+  }
+  if (!view.joined) return ['Waiting for Black to join', 'Send a friend the private invite link.'];
+  if (view.phase === 'setup') return view.side === 'white'
+    ? ['Set the perk frequency', 'Black has joined. The ban draft is next.']
+    : ['Waiting for White to set the perk frequency', 'Then each player bans one card.'];
+  if (view.phase === 'ban') {
+    const banning = view.banned.length ? 'black' : 'white';
+    return view.side === banning
+      ? ['Ban a perk', 'Remove one card from this match.']
+      : [`Waiting for ${sideName(banning)} to ban a perk`, banning === 'white' ? 'You’ll ban one next.' : 'White moves first after the bans.'];
+  }
+  if (view.phase === 'choice') return ownTurn
+    ? [phase === 'target' ? 'Pick a target for your perk' : 'Choose a perk', view.checked ? 'Your king is in check. Perks come before your move.' : 'Use it before your regular move.']
+    : [`${opponent} is choosing a perk`, 'Their regular move comes next.'];
+  if (ownTurn && view.checked) return ['Your king is in check', moveNotice || 'Make a move that gets your king to safety.'];
+  if (ownTurn) return ['Your move', moveNotice || (selected ? 'Choose a highlighted destination.' : 'Select a piece to see its possible moves.')];
+  return [`${opponent} to move`, moveNotice];
+}
+
+function renderRoomStatus(view: PlayerView) {
+  const [heading, detail] = roomStatus(view);
+  setText(statusHeading, heading);
+  setText(element('#status-detail'), detail);
+  element<HTMLAnchorElement>('#result-return').hidden = view.phase !== 'over';
+  const perk = element<HTMLElement>('#next-perk');
+  const moves = view.movesUntilPerk;
+  perk.hidden = moves === null;
+  setText(perk, moves === null ? '' : moves > 0 ? `Your next perk · ${moves} ${moves === 1 ? 'move' : 'moves'} left`
+    : view.phase === 'choice' && view.side === view.turn ? 'Your perk is ready' : 'Your perk is due next turn');
+  setText(element('#power-summary'), view.phase === 'setup'
+    ? 'White sets the frequency, then each player bans one card.'
+    : `Each player bans one card. A perk is due every ${view.interval} completed moves per player.`);
+
+  for (const side of ['white', 'black'] as const) {
+    const own = side === view.side;
+    setText(element(`#${side}-seat`), `${sideName(side)}${own ? ' · You' : ''}`);
+    const indicator = element<HTMLElement>(`#${side}-indicator`);
+    const active = view.joined && view.phase === 'playing' && view.turn === side;
+    const checked = active && own && view.checked;
+    const offline = !own && view.joined && !view.online && view.phase !== 'over';
+    indicator.classList.toggle('active', active && !offline);
+    indicator.classList.toggle('in-check', checked);
+    setText(indicator, !own && !view.joined ? 'Seat open' : offline ? 'Disconnected' : checked ? 'In check' : active ? 'To move' : '');
+  }
+
+  if (game.dataset.joined !== String(view.joined) && view.side === 'white') {
+    if (view.joined && invitePanel.contains(document.activeElement)) element<HTMLElement>('#invite-label').focus();
+    invitePanel.open = !view.joined;
+    setText(inviteFeedback, '');
+  }
+  game.dataset.joined = String(view.joined);
+  invitePanel.hidden = view.side !== 'white';
+  setText(element('#invite-label'), view.joined ? 'Invite link' : 'Invite a friend');
 }
 
 function render() {
@@ -217,97 +470,157 @@ function render() {
   const attackTargets = new Set(remote.attackTargets);
   const checked = remote.checked;
   const size = board.length;
-  targetPrompt.hidden = phase !== 'target';
-  boardElement.classList.toggle('flipped', remote.side === 'black');
+  if (selected) {
+    const options = renderedSize === size && phase === 'playing' && turn === remote.side ? remote.options[selected.join(',')] : undefined;
+    if (!options?.length) selected = null;
+    possibleMoves = options ?? [];
+  }
   boardElement.classList.toggle('power-targeting', phase === 'target');
   if (phase === 'target') boardElement.setAttribute('aria-describedby', 'power-target-instruction');
   else boardElement.removeAttribute('aria-describedby');
-  boardElement.style.setProperty('--board-size', String(size));
-  boardElement.innerHTML = '';
-  for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) {
-    const square = document.createElement('button');
-    const piece = board[r][c];
-    const hidden = !visible.has(`${r},${c}`);
-    const concealed = false;
-    const hiddenPiece = hidden || concealed;
-    const underThreat = threatened.has(`${r},${c}`);
-    const threatensHidden = attacking.has(`${r},${c}`);
-    const isAttackTarget = attackTargets.has(`${r},${c}`);
-    const checkedKing = checked && piece?.side === remote.side && piece.type === 'king';
-    const isMove = possibleMoves.some(([mr, mc]) => mr === r && mc === c);
-    const isSelected = selected?.[0] === r && selected?.[1] === c;
-    const isPowerTarget = phase === 'target' && targetHints.has(`${r},${c}`);
-    const canDrag = phase === 'playing' && remote.joined && remote.side === turn && !gameOver && !!remote.options[`${r},${c}`]?.length;
-    square.type = 'button';
-    if (hidden) {
-      square.style.setProperty('--fog-x', `${c / (size - 1) * 100}%`);
-      square.style.setProperty('--fog-y', `${r / (size - 1) * 100}%`);
+  const focused = eventSquare(document.activeElement);
+  cancelDrag();
+  cancelLanding?.();
+  if (!boardFocus || renderedSide !== remote.side) {
+    const first = orientedIndex(0, size, remote.side);
+    const pawnRank = orientedIndex(size === 10 ? 7 : 6, size, remote.side);
+    boardFocus = [pawnRank, orientedIndex(size === 10 ? 1 : 0, size, remote.side)];
+    if (board[pawnRank][boardFocus[1]]?.side !== remote.side) boardFocus = [first, first];
+  } else if (renderedSize !== size) {
+    boardFocus = resizeBoardFocus(boardFocus, renderedSize, size);
+  }
+  if (renderedSize !== size || renderedSide !== remote.side) {
+    boardFrame.style.setProperty('--board-size', String(size));
+    boardElement.setAttribute('aria-rowcount', String(size));
+    boardElement.setAttribute('aria-colcount', String(size));
+    const axis = Array.from({ length: size }, (_, index) => orientedIndex(index, size, remote!.side));
+    boardRanks.replaceChildren(...axis.map(r => Object.assign(document.createElement('span'), { textContent: String(size - r) })));
+    boardFiles.replaceChildren(...axis.map(c => Object.assign(document.createElement('span'), { textContent: squareName(size, 0, c)[0] })));
+    renderedSize = size;
+    renderedSide = remote.side;
+  }
+  const rows = document.createDocumentFragment();
+  for (let displayRow = 0; displayRow < size; displayRow++) {
+    const r = orientedIndex(displayRow, size, remote.side);
+    const row = document.createElement('div');
+    row.className = 'board-row';
+    row.setAttribute('role', 'row');
+    for (let displayCol = 0; displayCol < size; displayCol++) {
+      const c = orientedIndex(displayCol, size, remote.side);
+      const square = document.createElement('button');
+      const piece = board[r][c];
+      const hidden = !visible.has(`${r},${c}`);
+      const hiddenPiece = hidden && piece?.side !== remote.side;
+      const underThreat = threatened.has(`${r},${c}`);
+      const threatensHidden = attacking.has(`${r},${c}`);
+      const isAttackTarget = attackTargets.has(`${r},${c}`);
+      const checkedKing = checked && piece?.side === remote.side && piece.type === 'king';
+      const isMove = possibleMoves.some(([mr, mc]) => mr === r && mc === c);
+      const isSelected = selected?.[0] === r && selected?.[1] === c;
+      const isPowerTarget = phase === 'target' && targetHints.has(`${r},${c}`);
+      const canDrag = phase === 'playing' && remote.joined && remote.side === turn && !gameOver && !!remote.options[`${r},${c}`]?.length;
+      square.type = 'button';
+      square.dataset.row = String(r);
+      square.dataset.col = String(c);
+      square.tabIndex = sameSquare(boardFocus, [r, c]) ? 0 : -1;
+      if (hidden) {
+        square.style.setProperty('--fog-x', `${displayCol / (size - 1) * 100}%`);
+        square.style.setProperty('--fog-y', `${displayRow / (size - 1) * 100}%`);
+      }
+      square.className = `square ${(r + c) % 2 ? 'square-dark' : 'square-light'}${hidden ? ' fogged' : ''}${underThreat ? ' threatened' : ''}${threatensHidden ? ' threatening' : ''}${checkedKing ? ' in-check' : ''}${isSelected ? ' selected' : ''}${canDrag ? ' can-drag' : ''}${isMove ? ' available' : ''}${lastMove.some(([mr, mc]) => mr === r && mc === c) && !hidden ? ' last-move' : ''}`;
+      square.setAttribute('role', 'gridcell');
+      square.setAttribute('aria-selected', String(isSelected));
+      square.setAttribute('aria-disabled', String(phase === 'target' ? !isPowerTarget : !canDrag && !isMove));
+      const occupant = piece && !hiddenPiece ? `${piece.side} ${piece.type}` : hidden ? 'covered by fog' : isAttackTarget ? 'unseen threatened piece' : 'empty';
+      square.setAttribute('aria-label', `${squareName(size, r, c)}, ${occupant}${isMove ? `, possible move${hiddenPiece ? ', outcome unknown in fog' : ''}` : ''}${isPowerTarget ? ', power target' : ''}${underThreat ? ', under threat from an unseen opponent' : ''}${threatensHidden ? ', threatening an unseen piece' : ''}${isAttackTarget && hidden ? ', contains an unseen threatened piece' : ''}${checkedKing ? ', in check' : ''}`);
+      if (piece && !hiddenPiece) square.innerHTML = sprite(piece);
+      if (isMove) square.insertAdjacentHTML('beforeend', `<span class="${piece && !hiddenPiece ? 'capture-ring' : 'move-dot'}" aria-hidden="true"></span>`);
+      if (underThreat) square.insertAdjacentHTML('beforeend', '<span class="threat-marker" aria-hidden="true" title="Under threat from an unseen opponent">!</span>');
+      if (threatensHidden) square.insertAdjacentHTML('beforeend', '<span class="attack-marker" aria-hidden="true" title="Threatening an unseen piece">+</span>');
+      if (isAttackTarget) square.insertAdjacentHTML('beforeend', '<span class="hidden-target-marker" aria-hidden="true" title="An unseen piece is threatened here"></span>');
+      if (checkedKing) square.insertAdjacentHTML('beforeend', '<span class="check-marker" aria-hidden="true">CHECK</span>');
+      if (isPowerTarget && pendingPower !== 'scout' && pendingPower !== 'radar') square.insertAdjacentHTML('beforeend', '<span class="power-target-marker" aria-hidden="true"></span>');
+      renderPieceBadges(square, pieceBadges(piece, remote.side), r, c);
+      row.append(square);
     }
-    square.className = `square ${(r + c) % 2 ? 'square-dark' : 'square-light'}${hidden ? ' fogged' : ''}${underThreat ? ' threatened' : ''}${threatensHidden ? ' threatening' : ''}${checkedKing ? ' in-check' : ''}${isSelected ? ' selected' : ''}${canDrag ? ' can-drag' : ''}${isMove ? ' available' : ''}${lastMove.some(([mr, mc]) => mr === r && mc === c) && !hidden ? ' last-move' : ''}`;
-    square.setAttribute('role', 'gridcell');
-    square.setAttribute('aria-selected', String(isSelected));
-    square.setAttribute('aria-disabled', String(phase === 'target' ? !isPowerTarget : !canDrag && !isMove));
-    const quadrant = pendingPower === 'radar' ? `${r < size / 2 ? 'north' : 'south'}${c < size / 2 ? 'west' : 'east'} quadrant, ` : '';
-    square.setAttribute('aria-label', `${squareName(board, r, c)}, ${quadrant}${hidden ? 'covered by fog' : isAttackTarget ? 'unseen threatened piece' : piece && !concealed ? `${piece.side} ${piece.decoy && piece.side === turn ? 'decoy' : piece.type}` : 'empty'}${isMove ? `, possible move${hiddenPiece ? ', outcome unknown in fog' : ''}` : ''}${isPowerTarget ? ', power target' : ''}${underThreat ? ', under threat from an unseen opponent' : ''}${threatensHidden ? ', threatening an unseen piece' : ''}${isAttackTarget && hidden ? ', contains an unseen threatened piece' : ''}${checkedKing ? ', in check' : ''}`);
-    if (piece && !hiddenPiece) square.innerHTML = sprite(piece);
-    if (isMove) square.insertAdjacentHTML('beforeend', `<span class="${piece && !hiddenPiece ? 'capture-ring' : 'move-dot'}" aria-hidden="true"></span>`);
-    if (underThreat) square.insertAdjacentHTML('beforeend', '<span class="threat-marker" aria-hidden="true" title="Under threat from an unseen opponent">!</span>');
-    if (threatensHidden) square.insertAdjacentHTML('beforeend', '<span class="attack-marker" aria-hidden="true" title="Threatening an unseen piece">+</span>');
-    if (isAttackTarget) square.insertAdjacentHTML('beforeend', '<span class="hidden-target-marker" aria-hidden="true" title="An unseen piece is threatened here"></span>');
-    if (checkedKing) square.insertAdjacentHTML('beforeend', '<span class="check-marker" aria-hidden="true">CHECK</span>');
-    if (isPowerTarget && pendingPower !== 'scout' && pendingPower !== 'radar') square.insertAdjacentHTML('beforeend', '<span class="power-target-marker" aria-hidden="true"></span>');
-    square.addEventListener('click', () => {
-      if (phase === 'target') choosePowerTarget(r, c);
-      else if (selected && possibleMoves.some(([mr, mc]) => mr === r && mc === c)) void attemptMove(r, c);
-      else selectPiece(r, c);
-    });
-    boardElement.appendChild(square);
+    rows.append(row);
   }
-  for (const side of ['white', 'black'] as const) {
-    const indicator = element<HTMLDivElement>(`#${side}-indicator`);
-    const active = side === turn && !gameOver;
-    indicator.classList.toggle('active', active);
-    indicator.classList.toggle('in-check', active && checked && side === remote.side);
-    indicator.innerHTML = active ? `<span class="live-dot"></span> ${checked && side === remote.side ? 'In check' : side === remote.side ? 'Your turn' : 'Their turn'}` : gameOver ? 'Game over' : 'Waiting';
+  boardElement.replaceChildren(rows);
+  const precisionWasFocused = document.activeElement === precisionButton;
+  updatePrecision();
+  if ((focused || (precisionWasFocused && boardTools.hidden)) && !dialog.open && !powerDialog.open) focusSquare(...boardFocus);
+  updateMoveFeedback();
+  const landing = pendingLanding;
+  pendingLanding = null;
+  if (landing && !dialog.open && !powerDialog.open && canAnimateLanding(landing.move, landing.before, remote)) {
+    animateMove(landing.move.from, landing.move.to);
   }
-  const status = gameOver ? moveNotice || 'Game over' : !remote.joined ? 'Waiting for your opponent' : remote.phase === 'setup' ? 'Setting up the game' : remote.phase === 'ban' ? 'Players are banning powers' : checked ? `${moveNotice ? `${moveNotice} ` : ''}Your king is in check.` : moveNotice || (turn === remote.side ? 'Your turn' : 'Waiting for your opponent');
-  element<HTMLSpanElement>('#game-status').innerHTML = `<span class="live-dot"></span> ${status}`;
-  element<HTMLElement>('#power-summary').textContent = `Each player bans one card. Choose a power every ${interval} moves per player.`;
+  renderRoomStatus(remote);
 }
 
-async function animateMove(from: Square, to: Square): Promise<void> {
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const source = boardElement.children[from[0] * board.length + from[1]];
-  const target = boardElement.children[to[0] * board.length + to[1]];
-  const piece = source.querySelector<SVGElement>('.piece');
-  if (!piece || !target) return;
-  const start = piece.getBoundingClientRect();
+function renderPieceBadges(cell: HTMLButtonElement, badges: ReturnType<typeof pieceBadges>, r: number, c: number) {
+  if (!badges.length) return;
+  const stack = document.createElement('span');
+  stack.className = 'piece-badges';
+  stack.setAttribute('aria-hidden', 'true');
+  for (const { mark, description } of badges) {
+    stack.append(Object.assign(document.createElement('span'), { textContent: mark, title: description }));
+  }
+  const description = document.createElement('span');
+  description.id = `board-effects-${r}-${c}`;
+  description.className = 'sr-only';
+  description.textContent = badges.map(badge => badge.description).join(' ');
+  cell.setAttribute('aria-describedby', description.id);
+  cell.append(stack, description);
+}
+
+function updateMoveFeedback() {
+  if (landingNotice && remote && remote.moves.length > landingNotice.moveCount) landingNotice = null;
+  const message = landingNotice?.message;
+  setText(moveFeedback, message && message !== remote?.notice ? message : '');
+}
+
+function animateMove(from: Square, to: Square) {
+  if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const source = boardSquare(...from);
+  const target = boardSquare(...to);
+  const piece = target?.querySelector<SVGElement>('.piece');
+  if (!source || !target || !piece || typeof piece.animate !== 'function') return;
+  const end = piece.getBoundingClientRect();
+  if (!end.width || !end.height) return;
+  const layer = moveLayer.getBoundingClientRect();
   const sourceRect = source.getBoundingClientRect();
   const targetRect = target.getBoundingClientRect();
-  const dx = targetRect.left - sourceRect.left;
-  const dy = targetRect.top - sourceRect.top;
+  const dx = sourceRect.left - targetRect.left;
+  const dy = sourceRect.top - targetRect.top;
   const clone = piece.cloneNode(true) as SVGElement;
-  clone.classList.add('moving-piece');
-  Object.assign(clone.style, { left: `${start.left}px`, top: `${start.top}px`, width: `${start.width}px`, height: `${start.height}px` });
-  document.body.appendChild(clone);
-  piece.style.visibility = 'hidden';
-  movingAnimation = clone.animate([
-    { transform: 'translate(0, 0) scale(1)' },
-    { transform: `translate(${dx / 2}px, ${dy / 2 - 8}px) scale(1.08)`, offset: 0.5 },
-    { transform: `translate(${dx}px, ${dy}px) scale(1)` },
-  ], { duration: 320, easing: 'ease-in-out' });
+  clone.classList.add('board-moving-piece');
+  Object.assign(clone.style, { left: `${end.left - layer.left}px`, top: `${end.top - layer.top}px`, width: `${end.width}px`, height: `${end.height}px` });
+  moveLayer.append(clone);
+  let motion: Animation;
   try {
-    await movingAnimation.finished;
+    motion = clone.animate([
+      { transform: `translate(${dx}px, ${dy}px)` },
+      { transform: 'translate(0, 0)' },
+    ], { duration: 220, easing: 'cubic-bezier(.2,.75,.2,1)' });
   } catch {
-    // Reset cancels an in-flight move.
-  } finally {
+    clone.remove();
+    return;
+  }
+  piece.style.visibility = 'hidden';
+  const cleanUp = () => {
+    if (cancelLanding !== cleanUp) return;
+    cancelLanding = null;
+    motion.cancel();
     clone.remove();
     piece.style.visibility = '';
-  }
+  };
+  cancelLanding = cleanUp;
+  void motion.finished.then(cleanUp, cleanUp);
 }
 
 function selectPiece(r: number, c: number): boolean {
-  if (!remote || !remote.joined || remote.side !== turn || phase !== 'playing' || gameOver || isMoving || drag || sending) return false;
+  if (!remote || !remote.joined || remote.side !== turn || phase !== 'playing' || gameOver || drag || sending) return false;
   if (selected?.[0] === r && selected[1] === c) return true;
   const piece = board[r][c];
   if (piece?.side !== turn) return false;
@@ -320,6 +633,7 @@ function selectPiece(r: number, c: number): boolean {
   selected = [r, c];
   possibleMoves = options;
   moveNotice = '';
+  landingNotice = null;
   render();
   focusSquare(r, c);
   return true;
@@ -328,56 +642,78 @@ function selectPiece(r: number, c: number): boolean {
 function invalidDrop() {
   moveNotice = 'Choose a highlighted square or another piece.';
   render();
-  if (selected) focusSquare(...selected);
 }
 
-async function attemptMove(r: number, c: number, dragged = false) {
-  if (gameOver || isMoving || !selected) return;
+function attemptMove(r: number, c: number) {
+  if (!remote?.joined || remote.side !== turn || gameOver || phase !== 'playing' || drag || sending || !selected) return;
   if (!possibleMoves.some(([mr, mc]) => mr === r && mc === c)) {
     invalidDrop();
     return;
   }
-  const from = selected;
-  const version = ++moveVersion;
-  isMoving = true;
-  if (!dragged) await animateMove(from, [r, c]);
-  if (version !== moveVersion) return;
-  movingAnimation = null;
-  isMoving = false;
-  await sendAction({ type: 'move', from, to: [r, c] });
+  void sendAction({ type: 'move', from: selected, to: [r, c] });
+}
+
+function boardSquare(r: number, c: number): HTMLButtonElement | null {
+  return boardElement.querySelector(`.square[data-row="${r}"][data-col="${c}"]`);
 }
 
 function focusSquare(r: number, c: number) {
-  boardElement.querySelectorAll<HTMLButtonElement>('.square')[r * board.length + c]?.focus({ preventScroll: true });
+  const cell = boardSquare(r, c);
+  if (!cell) return;
+  cell.focus({ preventScroll: true });
+  revealBoardFocus(cell);
 }
 
 function eventSquare(target: EventTarget | null): Square | null {
   if (!(target instanceof Element)) return null;
-  const square = target.closest('.square');
-  if (!square || square.parentElement !== boardElement) return null;
-  const index = [...boardElement.children].indexOf(square);
-  return [Math.floor(index / board.length), index % board.length];
+  const cell = target.closest<HTMLButtonElement>('.square');
+  if (!cell || cell.parentElement?.parentElement !== boardElement) return null;
+  return [Number(cell.dataset.row), Number(cell.dataset.col)];
 }
 
 function squareAtPoint(x: number, y: number): Square | null {
-  const bounds = boardElement.getBoundingClientRect();
-  if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return null;
-  const row = Math.floor((y - bounds.top) / bounds.height * board.length);
-  const col = Math.floor((x - bounds.left) / bounds.width * board.length);
-  return remote?.side === 'black' ? [board.length - 1 - row, board.length - 1 - col] : [row, col];
+  return eventSquare(document.elementFromPoint(x, y));
 }
 
-function highlightPowerArea(target: EventTarget | null) {
-  const square = eventSquare(target);
-  if (phase !== 'target' || !square) return;
-  const half = board.length / 2;
-  const radius = pendingPower === 'scout' ? 1 : pendingPower === 'watch' ? 2 : 0;
-  const canPreview = pendingPower === 'radar' || (radius > 0 && targetHints.has(square.join(',')));
-  for (let r = 0; r < board.length; r++) for (let c = 0; c < board.length; c++) {
-    const within = pendingPower === 'radar'
-      ? (r < half) === (square[0] < half) && (c < half) === (square[1] < half)
-      : Math.abs(r - square[0]) <= radius && Math.abs(c - square[1]) <= radius;
-    boardElement.children[r * board.length + c].classList.toggle('power-preview', canPreview && within);
+function setPrecision(enabled: boolean) {
+  if (boardViewport.classList.contains('precision') !== enabled) {
+    cancelDrag();
+    cancelLanding?.();
+  }
+  boardViewport.classList.toggle('precision', enabled);
+  precisionButton.setAttribute('aria-pressed', String(enabled));
+  precisionHint.hidden = !enabled;
+  if (!enabled) boardViewport.scrollLeft = 0;
+}
+
+function updatePrecision() {
+  const width = boardViewport.clientWidth;
+  boardTools.hidden = renderedSize !== 10 || width === 0 || width >= precisionWidth;
+  if (boardTools.hidden && precisionButton.getAttribute('aria-pressed') === 'true') setPrecision(false);
+}
+
+function revealBoardFocus(cell: HTMLElement) {
+  if (!boardViewport.classList.contains('precision')) return;
+  const viewport = boardViewport.getBoundingClientRect();
+  const square = cell.getBoundingClientRect();
+  const left = viewport.left + boardRanks.offsetWidth;
+  if (square.left < left) boardViewport.scrollLeft += square.left - left;
+  else if (square.right > viewport.right) boardViewport.scrollLeft += square.right - viewport.right;
+}
+
+function highlightPowerArea(target: EventTarget | null = null) {
+  if (phase !== 'target' || !isAreaPower(pendingPower)) return;
+  const square = selectedPowerTarget === null && pendingPower !== 'radar' ? eventSquare(target) : null;
+  const value = selectedPowerTarget ?? square?.join(',');
+  const choice = value === undefined ? null : targetChoices.find(item => item.value === value);
+  const area = choice ? previewPowerArea(pendingPower, board.length, choice, targetChoices) : null;
+  const center = selectedPowerTarget !== null && pendingPower !== 'radar' ? choice?.square.join(',') : null;
+  for (const button of boardElement.querySelectorAll<HTMLButtonElement>('.square')) {
+    const key = eventSquare(button)?.join(',') ?? '';
+    button.classList.toggle('power-preview', area?.has(key) ?? false);
+    button.classList.toggle('power-preview-center', key === center);
+    const selected = String(key === center);
+    if (pendingPower !== 'radar' && button.getAttribute('aria-selected') !== selected) button.setAttribute('aria-selected', selected);
   }
 }
 
@@ -385,6 +721,7 @@ function cancelDrag() {
   if (!drag) return;
   const current = drag;
   drag = null;
+  isMoving = false;
   current.preview.remove();
   current.source.style.visibility = '';
   boardElement.classList.remove('dragging');
@@ -392,25 +729,64 @@ function cancelDrag() {
   if (boardElement.hasPointerCapture(current.pointerId)) boardElement.releasePointerCapture(current.pointerId);
 }
 
-function showDialog(content: DialogContent) {
-  element<HTMLElement>('#dialog-kicker').textContent = content[0];
-  element<HTMLElement>('#dialog-symbol').textContent = content[1];
-  element<HTMLElement>('#dialog-title').textContent = content[2];
-  element<HTMLElement>('#dialog-copy').textContent = content[3];
-  dialog.showModal();
+boardViewport.style.setProperty('--precision-width', `${precisionWidth}px`);
+precisionButton.addEventListener('click', () => setPrecision(!boardViewport.classList.contains('precision')));
+let viewportWidth = boardViewport.clientWidth;
+new ResizeObserver(() => {
+  if (viewportWidth === boardViewport.clientWidth) return;
+  viewportWidth = boardViewport.clientWidth;
+  cancelDrag();
+  cancelLanding?.();
+  const precisionWasFocused = document.activeElement === precisionButton;
+  updatePrecision();
+  if (precisionWasFocused && boardTools.hidden && boardFocus && !dialog.open && !powerDialog.open) focusSquare(...boardFocus);
+  if (boardElement.contains(document.activeElement)) revealBoardFocus(document.activeElement as HTMLElement);
+}).observe(boardViewport);
+window.addEventListener('pagehide', () => {
+  requestGeneration++;
+  cancelDrag();
+  cancelLanding?.();
+  pendingLanding = null;
+});
+boardElement.addEventListener('pointerover', event => {
+  if (event.pointerType !== 'touch') highlightPowerArea(event.target);
+});
+boardElement.addEventListener('focusout', event => highlightPowerArea(event.relatedTarget));
+boardElement.addEventListener('pointerleave', () => highlightPowerArea(document.activeElement));
+boardElement.addEventListener('focusin', event => {
+  const square = eventSquare(event.target);
+  if (!square) return;
+  const cell = boardSquare(...square);
+  if (!cell) return;
+  if (boardFocus && !sameSquare(boardFocus, square)) boardSquare(...boardFocus)?.setAttribute('tabindex', '-1');
+  boardFocus = square;
+  cell.tabIndex = 0;
+  revealBoardFocus(cell);
+  highlightPowerArea(cell);
+});
+function activateSquare(square: Square, keyboard = false) {
+  if (sending || drag) return;
+  if (phase === 'target') choosePowerTarget(...square);
+  else if (phase === 'playing' && !gameOver) {
+    const friendly = board[square[0]][square[1]]?.side === remote?.side;
+    if (selected && (possibleMoves.some(move => sameSquare(move, square)) || (keyboard && !friendly))) attemptMove(...square);
+    else if (friendly) selectPiece(...square);
+  }
 }
-
-element<HTMLButtonElement>('#reset-button').addEventListener('click', () => { location.href = location.pathname; });
-boardElement.addEventListener('pointerover', event => highlightPowerArea(event.target));
-boardElement.addEventListener('focusin', event => highlightPowerArea(event.target));
-boardElement.addEventListener('pointerleave', () => boardElement.querySelectorAll('.power-preview').forEach(square => square.classList.remove('power-preview')));
+boardElement.addEventListener('click', event => {
+  const square = eventSquare(event.target);
+  if (!square) return;
+  focusSquare(...square);
+  activateSquare(square);
+});
 boardElement.addEventListener('pointerdown', event => {
   if (phase !== 'playing' || !event.isPrimary || event.button !== 0) return;
   const square = eventSquare(event.target);
   if (square && selected && possibleMoves.some(([r, c]) => r === square[0] && c === square[1])) return;
   if (!square || !selectPiece(...square)) return;
-  const source = boardElement.children[square[0] * board.length + square[1]].querySelector<SVGElement>('.piece');
-  if (!source) throw new Error('Selected piece is missing its sprite');
+  const source = boardSquare(...square)?.querySelector<SVGElement>('.piece');
+  if (!source) return;
+  focusSquare(...square);
   event.preventDefault();
   const bounds = source.getBoundingClientRect();
   const preview = source.cloneNode(true) as SVGElement;
@@ -418,6 +794,7 @@ boardElement.addEventListener('pointerdown', event => {
   Object.assign(preview.style, { left: `${bounds.left}px`, top: `${bounds.top}px`, width: `${bounds.width}px`, height: `${bounds.height}px`, visibility: 'hidden' });
   document.body.appendChild(preview);
   drag = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, source, preview, moved: false };
+  isMoving = true;
   boardElement.setPointerCapture(event.pointerId);
 });
 boardElement.addEventListener('pointermove', event => {
@@ -433,7 +810,7 @@ boardElement.addEventListener('pointermove', event => {
   boardElement.querySelector('.drop-target')?.classList.remove('drop-target');
   const target = squareAtPoint(event.clientX, event.clientY);
   if (target && possibleMoves.some(([r, c]) => r === target[0] && c === target[1])) {
-    boardElement.children[target[0] * board.length + target[1]].classList.add('drop-target');
+    boardSquare(...target)?.classList.add('drop-target');
   }
 });
 boardElement.addEventListener('pointerup', event => {
@@ -442,7 +819,10 @@ boardElement.addEventListener('pointerup', event => {
   const target = squareAtPoint(event.clientX, event.clientY);
   cancelDrag();
   if (!moved) return;
-  if (target) void attemptMove(...target, true);
+  if (target) {
+    focusSquare(...target);
+    attemptMove(...target);
+  }
   else invalidDrop();
 });
 for (const name of ['pointercancel', 'lostpointercapture'] as const) {
@@ -451,87 +831,212 @@ for (const name of ['pointercancel', 'lostpointercapture'] as const) {
     cancelDrag();
     moveNotice = 'Drag cancelled. Choose a destination or another piece.';
     render();
-    if (selected) focusSquare(...selected);
   });
 }
+const boardDirections: Record<string, Square> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
 boardElement.addEventListener('keydown', event => {
-  if ((phase !== 'playing' && phase !== 'target') || gameOver || isMoving || drag) return;
+  if (!remote || drag || event.altKey || event.ctrlKey || event.metaKey) return;
   const square = eventSquare(event.target);
   if (!square) return;
-  const directions: Record<string, Square> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
-  const direction = directions[event.key];
+  const direction = boardDirections[event.key];
   if (direction) {
     event.preventDefault();
-    const orientation = remote?.side === 'black' ? -1 : 1;
-    focusSquare(Math.max(0, Math.min(board.length - 1, square[0] + direction[0] * orientation)), Math.max(0, Math.min(board.length - 1, square[1] + direction[1] * orientation)));
+    focusSquare(...stepBoardFocus(square, direction, board.length, remote.side));
   } else if (event.key === ' ' || event.key === 'Enter') {
     event.preventDefault();
-    if (phase === 'target') choosePowerTarget(...square);
-    else if (board[square[0]][square[1]]?.side === turn) selectPiece(...square);
-    else if (selected) void attemptMove(...square);
+    if (!event.repeat) activateSquare(square, true);
   }
 });
-element<HTMLButtonElement>('#help-button').addEventListener('click', () => showDialog(powerInfo.help));
-element<HTMLButtonElement>('#setup-start').addEventListener('click', () => {
-  void sendAction({ type: 'setup', interval: Number(element<HTMLSelectElement>('#power-interval').value) });
+element<HTMLButtonElement>('#help-button').addEventListener('click', () => dialog.showModal());
+setupStart.addEventListener('click', () => {
+  if (powerStage?.kind !== 'setup' || powerStage.mode !== 'dialog') return;
+  void submitPowerAction({ type: 'setup', interval: Number(setupInterval.value) });
+});
+banConfirm.addEventListener('click', () => {
+  if (powerStage?.kind !== 'ban' || powerStage.mode !== 'dialog' || !powerStage.ban) return;
+  void submitPowerAction({ type: 'ban', id: powerStage.ban });
+});
+powerActivate.addEventListener('click', () => {
+  if (powerStage?.mode !== 'target' || !isAreaPower(pendingPower) || selectedPowerTarget === null) return;
+  void submitPowerAction({ type: 'power', id: pendingPower, target: selectedPowerTarget });
 });
 element<HTMLButtonElement>('#power-back').addEventListener('click', () => {
+  if (powerStage?.mode !== 'target' || powerStage.pending) return;
+  const previous = pendingPower ?? undefined;
+  powerStage.error = '';
   phase = 'choice';
-  pendingPower = null;
-  targetChoices = [];
-  targetHints.clear();
+  resetPowerTarget();
   render();
-  showPowerCards();
-  powerDialog.showModal();
-  powerCards.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+  openPowerChoice(previous);
 });
-powerDialog.addEventListener('cancel', event => event.preventDefault());
+element<HTMLButtonElement>('#power-review').addEventListener('click', reviewBoard);
+powerResumeButton.addEventListener('click', () => {
+  if (powerStage?.mode === 'review') openPowerChoice();
+});
+powerDialog.addEventListener('cancel', event => {
+  event.preventDefault();
+  reviewBoard();
+});
 dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
-async function request(path: string, method = 'GET', data?: unknown) {
-  const response = await fetch(path, {
-    method,
-    headers: { ...(secret ? { Authorization: `Bearer ${secret}` } : {}), ...(data ? { 'Content-Type': 'application/json' } : {}) },
-    body: data ? JSON.stringify(data) : undefined,
-    cache: 'no-store',
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(result.error || 'Unable to reach the game.'), { status: response.status });
-  return result;
+
+type RoomOperation = 'create' | 'join' | 'view' | 'action';
+class RequestError extends Error {
+  constructor(readonly operation: RoomOperation, readonly status: number, readonly detail?: string) {
+    super('Room request failed.');
+  }
+}
+
+async function request<T = unknown>(path: string, method = 'GET', data?: unknown): Promise<T> {
+  const operation = path === '/api/rooms' ? 'create' : path.endsWith('/join') ? 'join' : path.endsWith('/action') ? 'action' : 'view';
+  try {
+    const response = await fetch(path, {
+      method,
+      headers: {
+        ...(secret && (operation === 'view' || operation === 'action') ? { Authorization: `Bearer ${secret}` } : {}),
+        ...(data !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: data !== undefined ? JSON.stringify(data) : undefined,
+      cache: 'no-store',
+    });
+    if (!response.ok) {
+      const detail = operation === 'action' && response.status === 400
+        ? await response.json().then(body => typeof body?.error === 'string' ? body.error : undefined, () => undefined)
+        : undefined;
+      throw new RequestError(operation, response.status, detail);
+    }
+    return await response.json();
+  } catch (error) {
+    throw error instanceof RequestError ? error : new RequestError(operation, 0);
+  }
+}
+
+type RoomIssue = { message: string; retry?: 'create' | 'join' | 'view' };
+let roomIssue: (RoomIssue & { operation: RoomOperation }) | null = null;
+
+function getRoomIssue(operation: RoomOperation, status: number, detail?: string): RoomIssue {
+  if (status === 429) return {
+    message: 'Too many attempts in a short time. Wait a few minutes, then try again.',
+    retry: operation === 'action' ? 'view' : operation,
+  };
+  if (operation === 'create') return { message: 'Couldn’t create a game. Check your connection and try again.', retry: 'create' };
+  if (status === 404) return { message: 'This game has expired or no longer exists. Ask for a new invite or create a game from the lobby.' };
+  if (status === 401 || status === 403) return { message: 'This browser can’t access your seat. Reopen the invite in the browser you used to join, or start a new game.' };
+  if (operation === 'join' && status === 409) return { message: 'Both seats in this game are filled. Ask for a new invite, or reopen this link in the browser you joined from.' };
+  if ((operation === 'join' || operation === 'view') && status === 400) return { message: 'This invite link isn’t valid. Check the full link or ask your friend to resend it.' };
+  if (detail === 'Move blocked. Choose another move.') return {
+    message: 'Fog blocked that move. Choose another highlighted destination or another piece.',
+    retry: 'view',
+  };
+  if (operation === 'action') return {
+    message: status === 400 || status === 409
+      ? 'That move or choice isn’t available. Refresh the board and choose again.'
+      : 'Couldn’t confirm that move or choice. Refresh the board before trying it again.',
+    retry: 'view',
+  };
+  return {
+    message: operation === 'join'
+      ? 'Couldn’t join the game. Check your connection and try again.'
+      : 'Couldn’t reach the game. Check your connection and try again.',
+    retry: operation,
+  };
+}
+
+function clearRoomIssue() {
+  roomIssue = null;
+  recoveryPanel.hidden = true;
 }
 
 function showError(error: unknown) {
-  const message = error instanceof Error ? error.message : 'Connection failed.';
-  element<HTMLElement>('#connection-status').textContent = message;
-  element<HTMLElement>('#power-error').textContent = message;
+  if (!(error instanceof RequestError)) console.error('Could not update the game.', error);
+  const failure = error instanceof RequestError ? error : new RequestError('view', 0);
+  const { operation, status, detail } = failure;
+  roomIssue = { operation, ...getRoomIssue(operation, status, detail) };
+  if (!roomIssue.retry) {
+    requestGeneration++;
+    stopPolling();
+    clearInteraction();
+    game.hidden = true;
+  }
+  setText(connectionStatus, '');
+  if (powerDialog.open) element('#power-error').after(recoveryPanel);
+  else notices.append(recoveryPanel);
+  recoveryPanel.hidden = false;
+  setText(element('#recovery-message'), roomIssue.message);
+  retryButton.hidden = !roomIssue.retry;
+  setText(retryButton, operation === 'action' ? 'Refresh board' : 'Try again');
+  element<HTMLAnchorElement>('#recovery-lobby').hidden = operation === 'create' || !!remote && !!roomIssue.retry;
 }
 
-async function sendAction(action: MatchAction) {
+powerDialog.addEventListener('close', () => {
+  if (!powerDialog.open && recoveryPanel.parentElement !== notices) notices.append(recoveryPanel);
+});
+
+async function sendAction(action: MatchAction, onError = showError) {
   if (sending || !roomId) return;
   sending = true;
-  requestGeneration++;
+  const generation = ++requestGeneration;
+  const id = roomId, token = secret;
+  const before = remote && { size: board.length, side: remote.side, moveCount: remote.moves.length };
+  const current = () => generation === requestGeneration && roomId === id && secret === token;
   try {
-    element<HTMLElement>('#power-error').textContent = '';
-    await request(`/api/rooms/${roomId}/action`, 'POST', action);
-    clearInteraction();
+    const result = await request<ActionResult>(`/api/rooms/${id}/action`, 'POST', action);
+    if (!current()) return;
+    if (action.type === 'move') {
+      clearInteraction();
+      if (before && result.move && sameSquare(result.move.from, action.from)) {
+        pendingLanding = { move: result.move, before };
+        const message = shortenedLanding(result.move, action.to);
+        if (message) landingNotice = { message, moveCount: before.moveCount + 1 };
+      }
+    }
     await refresh(true);
+    if (current()) updateMoveFeedback();
   } catch (error) {
-    showError(error);
+    if (current()) onError(error);
   } finally {
+    pendingLanding = null;
     sending = false;
   }
+}
+
+function renderMoveLog(moves: MoveLogEntry[], previousCount: number) {
+  const entries = element<HTMLTableSectionElement>('#move-log-entries');
+  const newRows = document.createDocumentFragment();
+  for (let index = moves.length - 1; index >= previousCount; index--) {
+    const { side, from, to } = moves[index];
+    const row = document.createElement('tr');
+    const number = document.createElement('th');
+    number.scope = 'row';
+    number.textContent = String(index + 1);
+    row.append(number);
+    row.insertCell().textContent = side === 'white' ? 'White' : 'Black';
+    const description = row.insertCell();
+    if (from || to) description.textContent = `${from ?? 'Hidden'} → ${to ?? 'Hidden'}`;
+    else {
+      description.className = 'hidden-move';
+      description.textContent = 'Hidden by fog';
+    }
+    newRows.append(row);
+  }
+  entries.prepend(newRows);
+  element<HTMLElement>('#move-log-empty').hidden = moves.length > 0;
+  element<HTMLElement>('#move-log-scroll').hidden = moves.length === 0;
 }
 
 async function refresh(force = false) {
   if (!roomId || !secret || isMoving || (sending && !force)) return;
   const generation = requestGeneration;
   try {
-    const next: RemoteView = await request(`/api/rooms/${roomId}`);
-    if (generation !== requestGeneration) return;
+    const next = await request<PlayerView>(`/api/rooms/${roomId}`);
+    const previousMoveCount = remote?.moves.length ?? 0;
+    if (generation !== requestGeneration || next.moves.length < previousMoveCount) return;
     const changed = !remote || JSON.stringify(next) !== JSON.stringify(remote);
+    if (next.moves.length !== previousMoveCount) renderMoveLog(next.moves, previousMoveCount);
     remote = next;
     if (next.phase === 'over') stopPolling();
-    element<HTMLElement>('#connection-status').textContent = !next.joined ? 'Waiting for your opponent to join.' : next.online ? 'Opponent connected' : 'Opponent disconnected — waiting for them to return.';
-    element<HTMLElement>('#your-seat').textContent = `You are ${next.side}.`;
+    setText(connectionStatus, '');
+    if (roomIssue?.operation === 'view' || roomIssue?.operation === 'join' || (force && roomIssue?.operation === 'action')) clearRoomIssue();
+    game.hidden = false;
     if (!changed) return;
     board = next.board;
     turn = next.turn;
@@ -542,22 +1047,20 @@ async function refresh(force = false) {
     draft = next.draft;
     offered = next.offered;
     interval = next.interval;
-    const myBan = next.phase === 'ban' && next.side === (next.banned.length ? 'black' : 'white');
-    const actionable = next.joined && (next.phase === 'setup' && next.side === 'white' || myBan || next.phase === 'choice' && next.side === next.turn);
-    if (phase !== 'target' || next.phase !== 'choice' || next.turn !== next.side) {
-      phase = next.phase === 'over' ? 'playing' : next.phase;
-      if (powerDialog.open) powerDialog.close();
-      if (actionable && phase === 'setup') showSetup();
-      else if (actionable && (phase === 'ban' || phase === 'choice')) {
-        showPowerCards();
-        powerDialog.showModal();
-      }
-    }
+    const previousPowerStage = powerStage;
+    const resumeFocused = document.activeElement === powerResumeButton;
+    const enteringPowerStage = syncPowerPhase(next);
     render();
+    if (enteringPowerStage) openPowerChoice();
+    else if (phase === 'target') highlightPowerArea(document.activeElement);
+    else if (previousPowerStage && !powerStage && (previousPowerStage.mode !== 'review' || resumeFocused) && !gameOver && !dialog.open) {
+      const firstMove = Object.keys(next.options)[0];
+      const [r, c] = firstMove ? firstMove.split(',').map(Number)
+        : next.side === 'white' ? [board.length - 1, 0] : [0, board.length - 1];
+      focusSquare(r, c);
+    }
   } catch (error) {
-    // The game expired or this seat is no longer valid; further polling cannot recover.
-    if ([401, 404].includes((error as { status?: number }).status ?? 0)) stopPolling();
-    showError(error);
+    if (generation === requestGeneration) showError(error);
   }
 }
 
@@ -567,50 +1070,78 @@ function stopPolling() {
 }
 
 async function start() {
+  if (starting) return;
+  if (roomId === null) {
+    lobby.hidden = false;
+    game.hidden = true;
+    return;
+  }
+  starting = true;
+  lobby.hidden = true;
   try {
-    if (!roomId) {
-      element<HTMLElement>('#lobby').hidden = false;
-      element<HTMLElement>('.game').hidden = true;
-      return;
-    }
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(roomId)) throw new RequestError('join', 400);
     if (!secret) {
-      const joined = await request(`/api/rooms/${roomId}/join`, 'POST');
+      setText(connectionStatus, 'Joining the game…');
+      const joined = await request<Awaited<ReturnType<GameStore['join']>>>(`/api/rooms/${roomId}/join`, 'POST');
       secret = joined.token;
-      localStorage.setItem(`night-gambit:${roomId}`, secret!);
+      localStorage.setItem(`night-gambit:${roomId}`, secret);
     }
-    element<HTMLElement>('#lobby').hidden = true;
-    element<HTMLElement>('.game').hidden = false;
     const invite = new URL(location.pathname, location.href);
     invite.searchParams.set('game', roomId);
-    element<HTMLInputElement>('#invite-link').value = invite.href;
+    inviteLink.value = invite.href;
+    setText(connectionStatus, 'Opening the game…');
     await refresh();
-    stopPolling();
-    if (remote?.phase !== 'over') polling = window.setInterval(() => { void refresh(); }, 1500);
+    if (remote && remote.phase !== 'over' && !game.hidden && polling === undefined) polling = window.setInterval(() => { void refresh(); }, 1500);
   } catch (error) {
-    element<HTMLElement>('#lobby').hidden = false;
-    element<HTMLElement>('.game').hidden = true;
     showError(error);
+  } finally {
+    starting = false;
   }
 }
 
-element<HTMLButtonElement>('#create-game').addEventListener('click', async () => {
+async function createGame() {
+  if (createButton.disabled) return;
+  createButton.disabled = true;
+  setText(createButton, 'Creating game…');
+  clearRoomIssue();
   try {
-    const created = await request('/api/rooms', 'POST');
+    const created = await request<Awaited<ReturnType<GameStore['create']>>>('/api/rooms', 'POST');
     roomId = created.id;
     secret = created.token;
-    localStorage.setItem(`night-gambit:${roomId}`, secret!);
+    localStorage.setItem(`night-gambit:${roomId}`, secret);
     const url = new URL(location.href);
-    url.searchParams.set('game', roomId!);
+    url.searchParams.set('game', roomId);
     history.replaceState(null, '', url);
     await start();
-  } catch (error) { showError(error); }
+  } catch (error) {
+    showError(error);
+  } finally {
+    createButton.disabled = false;
+    setText(createButton, 'Create a game');
+  }
+}
+
+createButton.addEventListener('click', () => { void createGame(); });
+retryButton.addEventListener('click', async () => {
+  const retry = roomIssue?.retry;
+  if (!retry || retryButton.disabled || sending) return;
+  retryButton.disabled = true;
+  try {
+    if (retry === 'create') await createGame();
+    else if (!remote || retry === 'join') await start();
+    else await refresh(true);
+    if (recoveryPanel.hidden && !game.hidden && !powerDialog.open && document.activeElement === document.body) statusHeading.focus({ preventScroll: true });
+  } finally {
+    retryButton.disabled = false;
+  }
 });
 element<HTMLButtonElement>('#copy-invite').addEventListener('click', async () => {
   try {
-    await navigator.clipboard.writeText(element<HTMLInputElement>('#invite-link').value);
-    element<HTMLElement>('#connection-status').textContent = 'Invite link copied.';
+    await navigator.clipboard.writeText(inviteLink.value);
+    setText(inviteFeedback, 'Invite link copied.');
   } catch {
-    element<HTMLElement>('#connection-status').textContent = 'Copy the invite link from the field.';
+    inviteLink.select();
+    setText(inviteFeedback, 'The link is selected. Copy it from the field.');
   }
 });
 clearInteraction();

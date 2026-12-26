@@ -1,6 +1,6 @@
 import pg from 'pg';
 
-export type DbConfig = { connectionString?: string; max?: number; applicationName?: string };
+export type DbConfig = { connectionString?: string; max?: number; applicationName?: string; ssl?: false };
 
 /**
  * Connection settings come from DATABASE_URL or the standard PG* variables (PGHOST, PGUSER, PGPASSWORD, PGDATABASE, PGPORT).
@@ -10,13 +10,13 @@ export function createPool(config: DbConfig = {}): pg.Pool {
   const ssl = (process.env.DATABASE_SSL || 'verify') === 'disable' ? false : { rejectUnauthorized: true };
   const pool = new pg.Pool({
     connectionString: config.connectionString ?? process.env.DATABASE_URL,
-    ssl,
+    ssl: config.ssl ?? ssl,
     max: config.max ?? Number(process.env.DB_POOL_MAX || 10),
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 30000,
     statement_timeout: 5000,
     query_timeout: 6000,
-    application_name: config.applicationName ?? 'pawns-and-perks',
+    application_name: config.applicationName ?? 'perks-and-pawns',
   });
   pool.on('error', error => console.error('Idle database connection failed:', error.message));
   return pool;

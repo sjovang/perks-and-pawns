@@ -12,7 +12,7 @@ Two players play from separate browsers using a private invite link. The primary
 
 ## Product Purpose
 
-Pawns&Perks is a browser-based chess variant that adds fog of war and roguelike disruptions to familiar chess play. It gives players an online two-player skirmish with uncertainty and changing conditions.
+Perks & Pawns is a browser-based chess variant that adds fog of war and roguelike disruptions to familiar chess play. It gives players an online two-player skirmish with uncertainty and changing conditions.
 
 ## Positioning
 
@@ -32,7 +32,7 @@ Players connect to the same server in separate browsers. The interface presents 
 
 ## Brand Commitments
 
-- Name: Pawns&Perks.
+- Name: Perks & Pawns.
 - Confirmed visual direction: retro pixel art.
 - Existing prototype copy describes a "beautiful unknown" and a field-notes-inspired presentation.
 

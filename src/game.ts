@@ -201,7 +201,8 @@ export function moveOptions(board: Board, row: number, col: number, extra: Reado
   const piece = board[row][col];
   if (!piece) return [];
   const visible = visibleSquares(board, piece.side, extra);
-  const knownBoard = board.map((rank, r) => rank.map((occupant, c) => visible.has(`${r},${c}`) && (!occupant?.concealed || occupant.side === piece.side || extra.has(`${r},${c}`)) ? occupant : null));
+  const knownBoard = board.map((rank, r) => rank.map((occupant, c) =>
+    occupant?.side === piece.side || (visible.has(`${r},${c}`) && (!occupant?.concealed || extra.has(`${r},${c}`))) ? occupant : null));
   const candidates = moves(knownBoard, row, col);
   if (piece.type === 'pawn' && !piece.decoy) {
     for (const to of ordinaryMoves(board, row, col)) {

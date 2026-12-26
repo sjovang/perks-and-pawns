@@ -1,25 +1,27 @@
-# Pawns&Perks
+# Perks & Pawns
 
 A browser-based chess variant with fog of war and power-ups. Built with TypeScript and native browser APIs; Vite provides the development server and build.
 
 ## Getting started
 
-Install Node.js 22.12+ and PostgreSQL 16+. Games are stored in PostgreSQL, so the server needs a database even in development. On macOS you can run one with Apple's [`container`](https://github.com/apple/container) CLI:
+Install Node.js 22.12+. On macOS, install Apple's [`container`](https://github.com/apple/container) CLI and start it with `container system start`. Then run:
 
 ```sh
-container run -d --name game-pg -e POSTGRES_PASSWORD=devpass -e POSTGRES_DB=game -p 127.0.0.1:5432:5432 docker.io/library/postgres:16-alpine
-export DATABASE_URL=postgres://postgres:devpass@127.0.0.1:5432/game DATABASE_SSL=disable
 npm install
 npm run dev
 ```
 
-`npm run dev` applies database migrations on start. Open the printed URL, create a game, and send the invite link to a friend. The creator plays white and the invited player plays black. Both players need access to the same running server: `localhost` links work only on the host computer. See [docs/deployment.md](docs/deployment.md) for the Azure beta.
+With no database configured, `npm run dev` starts or reuses a PostgreSQL 16 container named `pawns-and-perks-dev-pg` on `127.0.0.1:55432`. The container stays running when the app stops, so games survive restarts. Stop it when you're done with `container stop pawns-and-perks-dev-pg`.
+
+To use your own PostgreSQL 16+ server instead (including on platforms without Apple's CLI), set `DATABASE_URL` or the standard `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` and `PGDATABASE` variables before running `npm run dev`. For a local server without TLS, also set `DATABASE_SSL=disable`. Use a development database: `npm run dev` applies migrations at startup.
+
+Open the printed URL, create a game, and send the invite link to a friend. The creator plays White and the invited player plays Black. Once both seats are filled, the game shows who acts next and the invite becomes a secondary control. Both players need access to the same running server: `localhost` links work only on the host computer. See [docs/deployment.md](docs/deployment.md) for the Azure beta.
 
 ### Games, links and retention
 
-There are no accounts. Anyone with an invite link can claim the empty second seat, so share it privately. Each seat is remembered in that browser's local storage; reopening the game link in the same browser reconnects to that seat. Clearing browser data loses access to that seat. The server stores only a SHA-256 digest of each seat token.
+There are no accounts. Anyone with an invite link can claim the empty second seat, so share it privately. Returning to the lobby keeps your seat: reopen the game link in the same browser to reconnect. Clearing browser data loses access to that seat. The server stores only a SHA-256 digest of each seat token.
 
-Games survive server restarts and redeployments. An unfinished game is deleted after 24 hours without activity. Finished games and their move history are kept on the server indefinitely, but are not shown in the interface; a player's access to a finished game ends after 24 hours without opening it.
+Games survive server restarts and redeployments. An unfinished game is deleted after 24 hours without activity. Finished games and their move history are kept on the server indefinitely; a player's access to a finished game ends after 24 hours without opening it.
 
 ### Running a production build
 
@@ -27,7 +29,11 @@ Games survive server restarts and redeployments. An unfinished game is deleted a
 
 Click a movable piece and then a highlighted destination, or drag the piece there using a mouse or touch. You can select a different piece before making a move; invalid attempts or cancelled drops do not end your turn. Both input methods use the same move and fog rules. A piece with no legal moves cannot be selected, including a king with no safe destinations or a piece that cannot resolve check.
 
-With a keyboard, focus a piece and press Space or Enter to select it, use arrow keys to choose a destination or another piece, and press Space or Enter to move or select it. The same fog rules apply. Fog of war is always on and shows each player only squares adjacent to their own pieces, unless a power reveals more.
+With a keyboard, press Tab to enter the board, use the arrow keys to navigate in your view's orientation, and press Space or Enter to select a piece or move it to a highlighted square. Press Tab again to leave the board. The visible file and rank labels follow the board's orientation. On a narrow screen, the expanded board has an optional precision view with larger squares.
+
+The same fog rules apply for all inputs. Fog of war is always on and shows each player only squares adjacent to their own pieces, unless a power reveals more.
+
+The **Log** below the board shows completed moves, newest first. You can see both squares for your own moves. For an opponent's move, a square is shown only if you could see the piece on it when it left or arrived. Opponent moves recorded before the log was added stay hidden.
 
 A piece threatened by an opponent hidden in the fog is marked with a red dashed border and an `!` badge. Warnings update for each player, respect intervening pieces, and do not reveal the attacker's position or type.
 
@@ -37,9 +43,9 @@ Move dots show possible attempts based only on visible information; hidden piece
 
 ## Power-ups
 
-Before play, white chooses a frequency of 6, 8, or 10 completed moves **per player**. Each player bans one different card from five randomly drawn cards. On that player's next turn after each interval, they must choose one of two eligible, non-banned cards before making their regular move. Start a new game to begin a new setup and draft.
+Before play, White chooses a frequency of 6, 8, or 10 completed moves **per player**. Each player selects and confirms a different ban from five randomly drawn cards. The status above the board shows when your next power is due. On your next turn after each interval, choose one of two eligible, non-banned cards before making your regular move. You can dismiss a required decision to review the board or help, then resume it from the game view. Return to the lobby to create a game with a new setup and draft.
 
-For powers that need a target, choose a highlighted piece or a square on the board. Radar scans the quadrant containing the square you choose. Use the arrow keys and Space or Enter to choose with a keyboard; **Back to cards** lets you change your power before activating it.
+For powers that need a target, choose a highlighted piece or square. Scout and Night Watch preview the area before activation. For Radar, choose one of four labeled quadrants and confirm the preview. Use the arrow keys and Space or Enter to choose a board square with a keyboard; **Back to cards** lets you change your power before activating it. Persistent piece effects are labeled for the player who owns the affected piece.
 
 The pool includes full-board reconnaissance, 10×10 expansion, upgraded pawns, Super Sub, Scout, Sentry, Radar, Night Watch, Smoke Screen, Decoy, Fortify, Knight's Leap, Long March, Diagonal Shift, and Royal Recon. Reveal effects last for the activating move and can reveal pieces under smoke; smoke otherwise hides a piece for two opposing moves or until it moves. Decoys last two opposing moves and cannot move. Fortify prevents capture until the owner's next turn. Movement abilities last until the affected piece moves. An upgraded pawn may move two squares forward from any rank and capture two diagonally if the intervening diagonal square is empty.
 

@@ -94,8 +94,7 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
       if (!token) return json(res, 401, { error: 'Your player session is not valid.' });
       if (!operation && req.method === 'GET') return json(res, 200, await store.view(id, token));
       if (operation === 'action' && req.method === 'POST') {
-        await store.act(id, token, parseAction(await readBody(req)));
-        return json(res, 200, { ok: true });
+        return json(res, 200, await store.act(id, token, parseAction(await readBody(req))));
       }
       return json(res, 405, { error: 'Method not allowed.' });
     }

@@ -27,8 +27,8 @@ export function isPowerDue(completedMoves: number, interval: number, lastRewarde
   return completedMoves > 0 && completedMoves % interval === 0 && lastRewarded !== completedMoves;
 }
 
-export function squareName(board: Board, row: number, col: number): string {
-  return `${'abcdefghij'[col]}${board.length - row}`;
+export function squareName(boardSize: number, row: number, col: number): string {
+  return `${'abcdefghij'[col]}${boardSize - row}`;
 }
 
 export function sample<T>(items: readonly T[], count: number, random = Math.random): T[] {
@@ -92,7 +92,7 @@ export function targets(id: PowerId, state: PowerState, side: Side): PowerTarget
     const [r, c] = pawn.square;
     const occupant = board[r]?.[c];
     if (pawn.side !== side || occupant?.type === 'king' || !isSafeAfterPlacement(board, side, pawn.square, { side, type: 'pawn' })) return [];
-    return [{ value: String(index), label: `Pawn captured on ${squareName(board, r, c)}` }];
+    return [{ value: String(index), label: `Pawn captured on ${squareName(board.length, r, c)}` }];
   });
   for (let r = 0; r < board.length; r++) for (let c = 0; c < board.length; c++) {
     const piece = board[r][c];
@@ -107,7 +107,7 @@ export function targets(id: PowerId, state: PowerState, side: Side): PowerTarget
       (id === 'fortify' && own && piece.type !== 'king' && !piece.fortified) ||
       (id === 'leap' && own && piece.type === 'knight' && !piece.ability) ||
       ((id === 'march' || id === 'shift') && own && piece.type === 'rook' && !piece.ability);
-    if (valid) options.push({ value: `${r},${c}`, label: `${squareName(board, r, c)}${own ? ` · ${piece.type}` : ''}` });
+    if (valid) options.push({ value: `${r},${c}`, label: `${squareName(board.length, r, c)}${own ? ` · ${piece.type}` : ''}` });
   }
   return options;
 }
@@ -175,7 +175,7 @@ export function applyPower(state: PowerState, side: Side, id: PowerId, target?: 
     if (occupant?.type === 'pawn' && !occupant.decoy) captured.push({ side: occupant.side, square: [r, c] });
     board[r][c] = { side, type: 'pawn' };
     captured.splice(index, 1);
-    message = `Super Sub: pawn returned to ${squareName(board, r, c)}. Make your regular move.`;
+    message = `Super Sub: pawn returned to ${squareName(board.length, r, c)}. Make your regular move.`;
   } else {
     const [r, c] = target!.split(',').map(Number);
     const piece = board[r][c];

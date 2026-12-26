@@ -1,0 +1,67 @@
+import type { ConfirmedMove, PlayerView } from '../server/store';
+import type { Piece, Side, Square } from './game';
+import { squareName } from './powerups';
+
+export function orientedIndex(index: number, size: number, side: Side): number {
+  return side === 'black' ? size - 1 - index : index;
+}
+
+export function stepBoardFocus(square: Square, direction: Square, size: number, side: Side): Square {
+  const sign = side === 'black' ? -1 : 1;
+  return [
+    Math.max(0, Math.min(size - 1, square[0] + direction[0] * sign)),
+    Math.max(0, Math.min(size - 1, square[1] + direction[1] * sign)),
+  ];
+}
+
+export function resizeBoardFocus(square: Square, previousSize: number, size: number): Square {
+  const border = (size - previousSize) / 2;
+  return [
+    Math.max(0, Math.min(size - 1, square[0] + border)),
+    Math.max(0, Math.min(size - 1, square[1] + border)),
+  ];
+}
+
+type Badge = { mark: string; description: string };
+const abilities: Record<NonNullable<Piece['ability']>, Badge> = {
+  'knight-leap': { mark: 'L', description: "Knight's Leap: can move one square orthogonally until it moves." },
+  'long-march': { mark: 'M', description: 'Long March: can jump over one friendly piece until it moves.' },
+  'diagonal-shift': { mark: 'X', description: 'Diagonal Shift: can move one square diagonally until it moves.' },
+};
+
+function opposingMoves(count: number): string {
+  return `${count} opposing ${count === 1 ? 'move' : 'moves'}`;
+}
+
+export function pieceBadges(piece: Piece | null, owner: Side): Badge[] {
+  if (!piece || piece.side !== owner) return [];
+  const badges: Badge[] = [];
+  if (piece.upgraded) badges.push({ mark: 'U', description: 'Über-pawn: can advance two squares or capture two squares diagonally if the path is clear.' });
+  if (piece.ability) badges.push(abilities[piece.ability]);
+  if (piece.fortified) badges.push({ mark: 'F', description: 'Fortify: protected from capture until your next turn.' });
+  if (piece.concealed) badges.push({ mark: 'S', description: `Smoke Screen: concealed for ${opposingMoves(piece.concealed)} or until it moves.` });
+  if (piece.decoy) badges.push({ mark: 'D', description: `Decoy: cannot move; expires after ${opposingMoves(piece.decoyTurns ?? 2)}.` });
+  return badges;
+}
+
+export function sameSquare(a: Square | undefined, b: Square): boolean {
+  return a?.[0] === b[0] && a[1] === b[1];
+}
+
+export function shortenedLanding(move: ConfirmedMove, requested: Square): string {
+  return sameSquare(move.to, requested) ? '' : `Move stopped at ${squareName(move.boardSize, ...move.to)}.`;
+}
+
+export function canAnimateLanding(
+  move: ConfirmedMove,
+  before: { size: number; side: Side; moveCount: number },
+  after: Pick<PlayerView, 'side' | 'board' | 'moves'>,
+): boolean {
+  const [row, col] = move.to;
+  const last = after.moves.at(-1);
+  return before.size === move.boardSize && after.board.length === move.boardSize
+    && after.side === before.side && after.moves.length === before.moveCount + 1
+    && last?.side === before.side && last.from === squareName(move.boardSize, ...move.from)
+    && last.to === squareName(move.boardSize, ...move.to)
+    && after.board[row]?.[col]?.side === before.side;
+}
