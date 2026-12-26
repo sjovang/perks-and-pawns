@@ -1,0 +1,71 @@
+import { expect, test } from 'vitest';
+import { applyMatchAction, createMatch, type Match } from '../src/match';
+import type { Board } from '../src/game';
+import { targets } from '../src/powerups';
+
+const now = '2026-01-01T00:00:00.000Z';
+const random = () => 0;
+
+function playing(): Match {
+  let match = createMatch(6, now, random);
+  match = applyMatchAction(match, 'white', { type: 'ban', power: match.draft[0] }, now, random);
+  return applyMatchAction(match, 'black', { type: 'ban', power: match.draft[1] }, now, random);
+}
+
+test('draft and bans enforce player order and preserve the original state', () => {
+  const initial = createMatch(6, now, random);
+  expect(new Set(initial.draft).size).toBe(5);
+  expect(() => applyMatchAction(initial, 'black', { type: 'ban', power: initial.draft[0] }, now)).toThrow('Not your turn');
+  const next = applyMatchAction(initial, 'white', { type: 'ban', power: initial.draft[0] }, now);
+  expect(initial.banned).toEqual([]);
+  expect(() => applyMatchAction(next, 'black', { type: 'ban', power: initial.draft[0] }, now)).toThrow('Invalid ban');
+  expect(playing().turn).toBe('white');
+});
+
+test('moves capture the request, resolved move and position and enforce turn order', () => {
+  const match = playing();
+  const next = applyMatchAction(match, 'white', { type: 'move', from: [6, 4], to: [4, 4] }, now);
+  expect(match.board[6][4]?.type).toBe('pawn');
+  expect(next.board[4][4]?.type).toBe('pawn');
+  expect(next.events.at(-1)).toMatchObject({
+    type: 'move', side: 'white', from: [6, 4], requested: [4, 4], to: [4, 4],
+    position: { turn: 'black', moveCounts: { white: 1, black: 0 } },
+  });
+  expect(() => applyMatchAction(next, 'white', { type: 'move', from: [4, 4], to: [3, 4] }, now)).toThrow('Not your turn');
+  expect(() => applyMatchAction(next, 'black', { type: 'move', from: [6, 0], to: [5, 0] }, now)).toThrow('Invalid piece');
+  expect(JSON.parse(JSON.stringify(next))).toEqual(next);
+});
+
+test('records offered and selected powers and prevents unoffered choices', () => {
+  const match = playing();
+  match.moveCounts.black = 6;
+  const offered = applyMatchAction(match, 'white', { type: 'move', from: [6, 4], to: [4, 4] }, now, random);
+  expect(offered.phase).toBe('power');
+  expect(offered.events.at(-1)).toMatchObject({ type: 'offer', side: 'black', powers: offered.offered });
+  expect(() => applyMatchAction(offered, 'black', { type: 'power', power: offered.banned[0] }, now)).toThrow('Invalid power choice');
+  const power = offered.offered[0];
+  const target = targets(power, { board: offered.board, captured: offered.captured, reveal: new Set(offered.reveal), message: '' }, 'black')[0]?.value;
+  const next = applyMatchAction(offered, 'black', { type: 'power', power, target }, now);
+  expect(next.events.at(-1)).toMatchObject({ type: 'power', side: 'black', power });
+  expect(next.phase).toBe('playing');
+  expect(JSON.parse(JSON.stringify(next))).toEqual(next);
+});
+
+test('resignation ends a game once and assigns the opponent as winner', () => {
+  const match = applyMatchAction(playing(), 'black', { type: 'resign' }, now);
+  expect(match.result).toEqual({ winner: 'white', reason: 'resignation' });
+  expect(match.events.at(-1)).toMatchObject({ type: 'finished', winner: 'white', reason: 'resignation' });
+  expect(() => applyMatchAction(match, 'white', { type: 'resign' }, now)).toThrow('Game has finished');
+});
+
+test('records checkmate after a legal move', () => {
+  const match = playing();
+  const board: Board = Array.from({ length: 8 }, () => Array(8).fill(null));
+  board[0][0] = { side: 'black', type: 'king' };
+  board[2][2] = { side: 'white', type: 'king' };
+  board[2][1] = { side: 'white', type: 'queen' };
+  match.board = board;
+  const next = applyMatchAction(match, 'white', { type: 'move', from: [2, 1], to: [1, 1] }, now);
+  expect(next.result).toEqual({ winner: 'white', reason: 'checkmate' });
+  expect(next.events.at(-1)).toMatchObject({ type: 'finished', winner: 'white', reason: 'checkmate' });
+});
