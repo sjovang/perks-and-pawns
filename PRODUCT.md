@@ -12,7 +12,7 @@ Two players share a browser and pass-and-play locally. The primary situation is 
 
 ## Product Purpose
 
-Night Gambit is a browser-based chess variant that adds fog of war and planned roguelike disruptions to familiar chess play. It gives a prototype audience a local two-player skirmish with enough uncertainty and changing conditions to make every match feel different.
+Night Gambit is a browser-based chess variant that adds fog of war and roguelike disruptions to familiar chess play. It gives players a local two-player skirmish with uncertainty and changing conditions.
 
 ## Positioning
 
@@ -20,13 +20,13 @@ Roguelike elements disrupt the chess game every N moves, combining familiar piec
 
 ## Operating Context
 
-Players use a single shared device in pass-and-play turns. The interface presents an 8 x 8 board, player turns, fog visibility, reset controls, and concise rules or power-play descriptions.
+Players use a single shared device in pass-and-play turns. The interface presents an 8 x 8 board that may expand to 10 x 10, player turns, fog visibility, reset controls, and power-play choices.
 
 ## Capabilities and Constraints
 
-- Local two-player pass-and-play with basic piece movement, captures, automatic queen promotion, and king capture to end the skirmish.
+- Local two-player pass-and-play with chess movement, captures, automatic queen promotion, checkmate, and stalemate.
 - Fog of war limits visibility around the active player's pieces.
-- The prototype is intentionally not a complete chess implementation: check, checkmate, castling, en passant, and power-ups are not implemented.
+- Players ban power-ups before a game and choose an eligible power at a configurable move interval.
 - The first visual direction is retro pixel art, but the project is early and the interface is open to substantial redesign.
 - No fabricated roadmap, pricing, benchmarks, or production claims.
 
