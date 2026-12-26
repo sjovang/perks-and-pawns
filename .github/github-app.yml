@@ -1,0 +1,26 @@
+scripts:
+  - name: Install dependencies
+    command: |
+      [ -f package.json ] || exit 0
+      if [ -f bun.lockb ] || [ -f bun.lock ]; then bun install
+      elif [ -f pnpm-lock.yaml ]; then pnpm install
+      elif [ -f yarn.lock ]; then yarn install
+      else npm install
+      fi
+    triggers:
+      - session.create
+  - name: Dev server
+    command: |
+      if [ -f bun.lockb ] || [ -f bun.lock ]; then pm=bun
+      elif [ -f pnpm-lock.yaml ]; then pm=pnpm
+      elif [ -f yarn.lock ]; then pm=yarn
+      else pm=npm
+      fi
+      export NO_COLOR=1 FORCE_COLOR=0
+      [ -d node_modules ] || $pm install
+      script=$(node -e "const s=require('./package.json').scripts||{};process.stdout.write(s.dev?'dev':s.start?'start':s.serve?'serve':'')")
+      if [ -z "$script" ]; then echo "No dev/start/serve script found in package.json" >&2; exit 1; fi
+      exec $pm run "$script"
+
+server_ready_pattern: '(?i)(?:Local|listening|running|available|started)[^\n]*?(https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)?[^\s\x1b]*)'
+auto_open_in_browser: true
