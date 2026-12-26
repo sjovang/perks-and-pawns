@@ -8,11 +8,11 @@ web
 
 ## Users
 
-Two players share a browser and pass-and-play locally. The primary situation is a casual or enthusiast chess match disrupted by roguelike mechanics.
+Two players play from separate browsers using a private invite link. The primary situation is a casual or enthusiast chess match disrupted by roguelike mechanics.
 
 ## Product Purpose
 
-Night Gambit is a browser-based chess variant that adds fog of war and roguelike disruptions to familiar chess play. It gives players a local two-player skirmish with uncertainty and changing conditions.
+Night Gambit is a browser-based chess variant that adds fog of war and roguelike disruptions to familiar chess play. It gives players an online two-player skirmish with uncertainty and changing conditions.
 
 ## Positioning
 
@@ -20,12 +20,12 @@ Roguelike elements disrupt the chess game every N moves, combining familiar piec
 
 ## Operating Context
 
-Players use a single shared device in pass-and-play turns. The interface presents an 8 x 8 board that may expand to 10 x 10, player turns, fog visibility, reset controls, and power-play choices.
+Players connect to the same server in separate browsers. The interface presents an 8 x 8 board that may expand to 10 x 10, player turns, fog visibility, new-game controls, and power-play choices.
 
 ## Capabilities and Constraints
 
-- Local two-player pass-and-play with chess movement, captures, automatic queen promotion, checkmate, and stalemate.
-- Fog of war limits visibility around the active player's pieces.
+- Private two-player games with chess movement, captures, automatic queen promotion, checkmate, and stalemate.
+- Fog of war limits each player's visibility around their own pieces.
 - Players ban power-ups before a game and choose an eligible power at a configurable move interval.
 - The first visual direction is retro pixel art, but the project is early and the interface is open to substantial redesign.
 - No fabricated roadmap, pricing, benchmarks, or production claims.
@@ -49,6 +49,6 @@ Players use a single shared device in pass-and-play turns. The interface present
 
 - Preserve the tension created by limited information.
 - Make roguelike disruption legible and consequential rather than arbitrary.
-- Keep local two-player play immediate and easy to scan.
+- Keep two-player play immediate and easy to scan.
 - Favor a compact, distinctive visual identity over generic app conventions.
 - Treat unfinished chess rules and power-up concepts as explicit prototype boundaries.

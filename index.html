@@ -23,7 +23,21 @@
     </header>
 
     <main>
-      <section class="game" aria-label="Local two-player chess game">
+      <section id="lobby" class="lobby" hidden>
+        <h1>Chess, in the dark.</h1>
+        <p>Challenge a friend to a private game of chess with fog of war and unpredictable power plays.</p>
+        <button type="button" class="power-confirm" id="create-game">Create a game</button>
+      </section>
+      <p id="connection-status" class="connection-status" role="status" aria-live="polite"></p>
+      <section class="game" aria-label="Online two-player chess game" hidden>
+        <div class="invite-panel">
+          <div><strong id="your-seat"></strong><p>Share this link with your opponent.</p></div>
+          <div class="invite-controls">
+            <label class="sr-only" for="invite-link">Game invite link</label>
+            <input id="invite-link" readonly>
+            <button type="button" class="power-confirm" id="copy-invite">Copy link</button>
+          </div>
+        </div>
         <div class="players" aria-label="Players">
           <div class="player" role="group" aria-label="Player one, white pieces">
             <div class="player-avatar light-avatar" aria-hidden="true">
@@ -62,7 +76,7 @@
         <details class="game-details">
           <summary>Game details</summary>
           <div class="details-content">
-            <button class="text-button reset-button" id="reset-button">Reset board</button>
+            <button class="text-button reset-button" id="reset-button">Start a new game</button>
             <div class="power-section">
               <h2>Power plays</h2>
               <p id="power-summary"></p>
@@ -75,6 +89,7 @@
   <dialog id="power-dialog" class="power-dialog" aria-labelledby="power-title" aria-describedby="power-description">
     <h2 id="power-title"></h2>
     <p id="power-description"></p>
+    <p id="power-error" role="status"></p>
     <div id="game-setup" class="power-target" hidden>
       <label for="power-interval">Power-up frequency</label>
       <select id="power-interval">
