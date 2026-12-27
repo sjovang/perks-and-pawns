@@ -5,7 +5,7 @@ The beta runs in one resource group in Sweden Central (`swedencentral`):
 | Resource | Beta setting |
 |---|---|
 | Azure Container Apps (workload profiles environment, Consumption profile) | Web app: 0.25 vCPU / 0.5 GiB, exactly one replica, external HTTPS ingress, multiple-revision mode. Jobs: manual `migrate`, hourly `cleanup`. |
-| Azure Database for PostgreSQL Flexible Server | PostgreSQL 16, Burstable `Standard_B1ms`, 32 GiB, private access only (delegated subnet and private DNS), TLS required, 7-day point-in-time backups. |
+| Azure Database for PostgreSQL Flexible Server | PostgreSQL 16, Burstable `Standard_B2s`, 32 GiB, private access only (delegated subnet and private DNS), TLS required, 7-day point-in-time backups. |
 | Azure Container Registry | Basic. Images are pulled by a user-assigned managed identity; the admin user is disabled. |
 | Azure Key Vault | Database passwords, read by the managed identity. |
 | Log Analytics | 30-day retention with a 0.3 GB daily cap. |
@@ -15,7 +15,7 @@ The subscription-scoped deployment stack uses [`infra/stack.bicep`](../infra/sta
 
 ## Cost assumptions
 
-At public Sweden Central retail prices (USD, 730 hours/month): PostgreSQL B1ms with 32 GiB storage is about $19, the Basic registry about $5, and one always-on 0.25 vCPU / 0.5 GiB replica about $4–14 depending on how much of the time it is serving requests, assuming the subscription's monthly Container Apps free grant is unused. That gives roughly **$28–38/month** before Key Vault operations, log ingestion beyond the cap, backup storage beyond the free allowance, bandwidth and tax. Each player polls every 1.5 seconds while a game is open (about 4,800 requests per two-player game-hour), which counts towards Container Apps request billing beyond the free grant.
+At public Sweden Central retail prices (USD, 730 hours/month): PostgreSQL B2s with 32 GiB storage is about $33, the Basic registry about $5, and one always-on 0.25 vCPU / 0.5 GiB replica about $4–14 depending on how much of the time it is serving requests, assuming the subscription's monthly Container Apps free grant is unused. That gives roughly **$42–52/month** before Key Vault operations, log ingestion beyond the cap, backup storage beyond the free allowance, bandwidth and tax. Each player polls every 1.5 seconds while a game is open (about 4,800 requests per two-player game-hour), which counts towards Container Apps request billing beyond the free grant.
 
 Prices and quotas were not checked against a specific subscription. Budget alerts notify; they do not stop charges.
 
