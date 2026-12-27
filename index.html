@@ -93,8 +93,27 @@
         </div>
       </div>
       <section id="profile" class="profile" aria-labelledby="profile-title" hidden>
-        <h1 id="profile-title" tabindex="-1">Your profile</h1>
-        <p id="profile-rating" class="profile-rating" hidden>Rating: <span></span></p>
+        <div class="profile-heading">
+          <div id="profile-avatar" class="profile-avatar" role="img" hidden></div>
+          <div>
+            <h1 id="profile-title" tabindex="-1">Your profile</h1>
+            <div class="profile-details">
+              <p id="profile-rating" class="profile-rating" hidden>Rating: <span></span></p>
+              <button type="button" class="text-button" id="change-avatar" aria-expanded="false" aria-controls="avatar-form" hidden>Change avatar</button>
+            </div>
+          </div>
+        </div>
+        <form id="avatar-form" hidden>
+          <fieldset>
+            <legend>Choose your avatar</legend>
+            <div class="setup-options avatar-options" id="avatar-options"></div>
+            <div class="power-actions">
+              <button type="submit" class="power-confirm">Save avatar</button>
+              <button type="button" class="text-button" id="cancel-avatar">Cancel</button>
+            </div>
+          </fieldset>
+        </form>
+        <p id="avatar-status" class="form-status" role="status"></p>
         <p id="profile-summary" class="profile-summary"></p>
         <div id="profile-sign-in" class="profile-sign-in" hidden></div>
         <section id="profile-active" class="profile-panel" aria-labelledby="profile-active-title" hidden>
@@ -123,7 +142,7 @@
         <section id="profile-account" class="profile-panel profile-account" aria-labelledby="profile-account-title" hidden>
           <h2 id="profile-account-title">Account</h2>
           <div id="profile-main">
-            <p class="profile-note">We store your username, the ID your sign-in provider gives us, your rating, and the games you play while signed in. We don’t store your name, email or avatar. Opponents you play while signed in see your username in their game history.</p>
+            <p class="profile-note">We store your username, avatar piece, rating, games played while signed in, and the ID your sign-in provider gives us. We don’t store your real name, email or profile picture from that provider. Opponents see your username and avatar in games and your username in their game history.</p>
             <div class="power-actions">
               <button type="button" class="text-button" id="profile-sign-out">Sign out</button>
               <button type="button" class="text-button" id="profile-delete">Delete account</button>
@@ -131,7 +150,7 @@
           </div>
           <div id="profile-delete-confirm" class="profile-delete" role="group" aria-labelledby="profile-delete-title" hidden>
             <h3 id="profile-delete-title">Delete your account?</h3>
-            <p>This permanently removes your username, your sign-in link, your rating and your game history. Your opponents’ histories keep the games, without your name. You can sign in again later to start a new profile.</p>
+            <p>This permanently removes your username, avatar, sign-in link, rating and game history. Your opponents’ histories keep the games, without your name. You can sign in again later to start a new profile.</p>
             <div class="power-actions">
               <button type="button" class="text-button" id="profile-delete-cancel">Keep account</button>
               <button type="button" class="power-confirm" id="profile-delete-confirm-button">Delete account</button>
@@ -205,18 +224,14 @@
         <p class="rule-notice" id="tracking-notice" role="status"></p>
         <div class="players" role="group" aria-label="Players">
           <div class="player" role="group" aria-labelledby="white-seat">
-            <div class="player-avatar light-avatar" aria-hidden="true">
-              <svg viewBox="0 0 16 16" shape-rendering="crispEdges"><path fill="currentColor" d="M3 2h2v2h2V2h2v2h2V2h2v4H3zm1 5h8v6H4zm-1 7h10v1H3z"/></svg>
-            </div>
+            <div class="player-avatar" id="white-avatar" aria-hidden="true"></div>
             <div class="player-details">
               <strong id="white-seat">White</strong>
               <p class="player-status" id="white-status"><span class="player-rating" id="white-rating"></span> <span class="player-indicator" id="white-indicator"></span></p>
             </div>
           </div>
           <div class="player player-black" role="group" aria-labelledby="black-seat">
-            <div class="player-avatar dark-avatar" aria-hidden="true">
-              <svg viewBox="0 0 16 16" shape-rendering="crispEdges"><path fill="currentColor" d="M3 2h2v2h2V2h2v2h2V2h2v4H3zm1 5h8v6H4zm-1 7h10v1H3z"/></svg>
-            </div>
+            <div class="player-avatar" id="black-avatar" aria-hidden="true"></div>
             <div class="player-details">
               <strong id="black-seat">Black</strong>
               <p class="player-status" id="black-status"><span class="player-rating" id="black-rating"></span> <span class="player-indicator" id="black-indicator"></span></p>

@@ -24,7 +24,7 @@ function query<T extends Element>(selector: string): T {
   return result;
 }
 
-async function call(path: string, method = 'GET', body?: unknown): Promise<{ status: number; body: unknown }> {
+export async function call(path: string, method = 'GET', body?: unknown): Promise<{ status: number; body: unknown }> {
   try {
     const response = await fetch(path, {
       method,

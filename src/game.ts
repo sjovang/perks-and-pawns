@@ -1,5 +1,9 @@
 export type Side = 'white' | 'black';
-export type PieceType = 'pawn' | 'rook' | 'knight' | 'bishop' | 'queen' | 'king';
+export const pieceTypes = ['king', 'queen', 'rook', 'bishop', 'knight', 'pawn'] as const;
+export type PieceType = typeof pieceTypes[number];
+export function isPieceType(value: unknown): value is PieceType {
+  return pieceTypes.some(type => type === value);
+}
 export type Piece = {
   side: Side;
   type: PieceType;

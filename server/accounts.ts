@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import type { PieceType } from '../src/game';
 import { INACTIVITY, HttpError } from './store';
 
 /** Sign-in sessions last this long from the moment of sign-in; there is no sliding renewal. */
@@ -7,6 +8,7 @@ export const SESSION_TTL = '30 days';
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 export type Account = { id: string; username: string | null };
+type Profile = Account & { rating: number; avatar: PieceType };
 
 const newToken = () => randomBytes(32).toString('base64url');
 const digest = (token: string) => createHash('sha256').update(token).digest();
@@ -51,13 +53,25 @@ export class AccountStore {
     }
   }
 
-  async find(token: string): Promise<(Account & { rating: number }) | null> {
-    const { rows } = await this.pool.query<Account & { rating: number }>(
-      `SELECT u.id, u.username, u.rating FROM user_sessions s JOIN users u ON u.id = s.user_id
+  async find(token: string): Promise<Profile | null> {
+    const { rows } = await this.pool.query<Profile>(
+      `SELECT u.id, u.username, u.rating, u.avatar FROM user_sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = $1 AND s.expires_at > now()`,
       [digest(token)],
     );
     return rows[0] ?? null;
+  }
+
+  async setAvatar(token: string, avatar: PieceType): Promise<void> {
+    const result = await this.pool.query(
+      `UPDATE users u SET avatar = $2 FROM user_sessions s
+       WHERE s.token_hash = $1 AND s.expires_at > now() AND u.id = s.user_id AND u.username IS NOT NULL`,
+      [digest(token), avatar],
+    );
+    if (!result.rowCount) {
+      if (await this.find(token)) throw new HttpError(409, 'Choose a username first.');
+      throw new HttpError(401, 'Sign in to continue.');
+    }
   }
 
   /** Claims a username for an account that has none. Usernames are unique regardless of letter case and cannot be changed afterwards. */

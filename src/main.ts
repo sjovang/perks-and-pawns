@@ -5,7 +5,7 @@ import { boardBorder, completesPromotion, INITIAL_BOARD_SIZE, pawnStartRow, prom
 import { isAreaPower, previewPowerArea, radarOptions, reconcilePowerStage, type BoardPowerTarget, type PowerStage } from './power-interaction';
 import { powerDetails, squareFile, squareName, squareRank, type PowerId } from './powerups';
 import type { MatchAction } from './online-match';
-import type { ActionResult, ConfirmedMove, GameStore, PlayerView as RoomView } from '../server/store';
+import type { ActionResult, ConfirmedMove, GameStore, PlayerView as RoomView, SeatPlayer } from '../server/store';
 import { isReactionEmoji, REACTIONS, REACTION_COOLDOWN_MS, type Reaction, type ReactionEmoji } from './reactions';
 import { reactionIcon } from './reaction-icon';
 import { canAnimateLanding, matchFeedback, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
@@ -455,7 +455,7 @@ function renderRoomStatus(view: PlayerView) {
   for (const side of ['white', 'black'] as const) {
     const own = side === view.side;
     const player = view.players[side];
-    renderSeat(side, player?.username, own);
+    renderSeat(side, player, own);
     const rating = element<HTMLElement>(`#${side}-rating`);
     const ratingText = player ? String(player.rating) : '';
     if (rating.dataset.value !== ratingText) {
@@ -481,11 +481,13 @@ function renderRoomStatus(view: PlayerView) {
 }
 
 /** Shows a signed-in player's username, or the side name for a guest. Usernames are only ever set as text. */
-function renderSeat(side: Side, username: string | undefined, own: boolean) {
+function renderSeat(side: Side, player: SeatPlayer | undefined, own: boolean) {
   const seat = element<HTMLElement>(`#${side}-seat`);
-  const key = JSON.stringify([username, own]);
+  const username = player?.username;
+  const key = JSON.stringify([username, player?.avatar, own]);
   if (seat.dataset.key === key) return;
   seat.dataset.key = key;
+  element(`#${side}-avatar`).innerHTML = sprite({ side, type: player?.avatar ?? 'pawn' });
   const parts: Node[] = [Object.assign(document.createElement('span'), { className: 'player-name', textContent: username ?? sideName(side) })];
   if (username) parts.unshift(Object.assign(document.createElement('span'), { className: 'sr-only', textContent: `${sideName(side)}: ` }));
   if (own) parts.push(Object.assign(document.createElement('span'), { className: 'sr-only', textContent: ', you' }));

@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { latestSchemaVersion } from './db';
 import { rateGame, type RatingRecord } from './rating';
 import { Match, recoverMovePieces, type MatchAction, type MatchEvent, type MatchResult, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
-import { INITIAL_BOARD_SIZE, PromotionRequired, type Promotion, type Side } from '../src/game';
+import { INITIAL_BOARD_SIZE, PromotionRequired, type PieceType, type Promotion, type Side } from '../src/game';
 import { squareName, type PowerId } from '../src/powerups';
 import { REACTION_COOLDOWN_MS, REACTION_VISIBLE_MS, type Reaction, type ReactionEmoji } from '../src/reactions';
 
@@ -35,8 +35,8 @@ export type MoveLogEntry = {
   captureSquare?: string; capturedType?: NonNullable<MoveEvent['capture']>['type'];
 };
 export type PowerLogEntry = { side: Side; power: PowerId; afterMove: number };
-/** A signed-in player's username and rating. After a rated game, `rating` is the rating that game produced. */
-export type SeatPlayer = { username: string; rating: number };
+/** After a rated game, `rating` is the rating that game produced. */
+export type SeatPlayer = { username: string; avatar: PieceType; rating: number };
 export type PlayerView = MatchView & {
   host: boolean; joined: boolean; online: boolean; moves: MoveLogEntry[]; powerUses: PowerLogEntry[];
   opponentReaction: Reaction | null;
@@ -63,7 +63,7 @@ export const ACTIVE_GAMES_LIMIT = 50;
  * `moreActive` says whether some were left out). `games` holds finished games only; `next` is the opaque position of the following page.
  */
 export type ProfileResponse = {
-  username: string | null; rating: number; record?: PlayerRecord; active?: ActiveGame[]; moreActive?: boolean; games: FinishedGame[]; next: string | null;
+  username: string | null; avatar: PieceType; rating: number; record?: PlayerRecord; active?: ActiveGame[]; moreActive?: boolean; games: FinishedGame[]; next: string | null;
 };
 
 type HistoryEvent = Extract<MatchEvent, { type: 'setup' | 'move' | 'power' }>;
@@ -266,7 +266,7 @@ export class GameStore {
               -- A rated game's history names its players even after their seat credentials expire.
               ARRAY(
                 SELECT jsonb_build_object('side', place.side, 'username', u.username, 'rating', COALESCE(r.rating_after, u.rating),
-                                          'rated', r.game_id IS NOT NULL)
+                                          'avatar', u.avatar, 'rated', r.game_id IS NOT NULL)
                 FROM (VALUES ('white'), ('black')) AS place(side)
                 LEFT JOIN rating_history r ON r.game_id = g.id AND r.side = place.side
                 LEFT JOIN game_seats p ON p.game_id = g.id AND p.side = place.side
@@ -314,7 +314,7 @@ export class GameStore {
       [id, row.side, SEAT_HEARTBEAT, GAME_HEARTBEAT],
     );
     const players: PlayerView['players'] = {};
-    for (const { side, username, rating } of row.players) players[side] = { username, rating };
+    for (const { side, username, avatar, rating } of row.players) players[side] = { username, avatar, rating };
     const { white, black } = players;
     return {
       ...match.view(row.side),
