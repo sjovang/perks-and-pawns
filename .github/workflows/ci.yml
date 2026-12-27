@@ -36,7 +36,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-      - run: az bicep build --file infra/stack.bicep --stdout > /dev/null
+      - name: Build Bicep and check that beta omits the PostgreSQL delete lock
+        shell: bash
+        run: |
+          az bicep build --file infra/stack.bicep --stdout | jq -e '
+            all(.. | objects;
+              ((.type? // "" | ascii_downcase) == "microsoft.authorization/locks"
+                and (.scope? // "" | ascii_downcase | contains("microsoft.dbforpostgresql/flexibleservers"))
+                and (.properties.level? == "CanNotDelete")) | not)
+          '
 
   image:
     runs-on: ubuntu-latest
