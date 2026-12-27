@@ -26,12 +26,12 @@ The bootstrap task uses your existing Azure CLI and GitHub CLI logins to configu
 ```sh
 az login
 gh auth login
-mise run bootstrap-beta -- --subscription <subscription-id> --reviewer <github-username>
+mise run bootstrap-beta
 ```
 
-Install `mise`, `uv`, Azure CLI and GitHub CLI first. The signed-in Azure user needs permission to create Entra applications, register providers, and assign subscription-wide roles; the GitHub user needs repository administration access. The task prompts for confirmation before changes and securely prompts for missing database passwords. It does not create or overwrite existing secrets or conflicting repository variables. If interrupted after creating an Entra app, rerun with the printed `--client-id`. Existing `beta` environment protections are checked, not overwritten.
+Install `mise`, `uv`, Azure CLI and GitHub CLI first. The task uses the active Azure CLI subscription and the `origin` GitHub remote by default; select a subscription with `az account set --subscription <subscription-id>`, or override these with `--subscription` and `--repo`. The signed-in Azure user needs permission to create Entra applications, register providers, and assign subscription-wide roles; the GitHub user needs repository administration access. The task prompts for a deployment reviewer, confirms the target and subscription-wide permissions before changes, and securely prompts for missing database passwords. It does not create or overwrite existing secrets or conflicting repository variables. If interrupted after creating an Entra app, rerun with the printed `--client-id`. Existing `beta` environment protections are checked, not overwritten.
 
-On plans that do not support required reviewers for this repository, use `--allow-unreviewed` instead of `--reviewer` only after restricting repository write access. Optionally provide `--repo`, `--resource-group`, or `--app-registration-name`; use `mise run bootstrap-beta -- --help` for all options. Provider registration can take several minutes.
+On plans that do not support required reviewers for this repository, explicitly choose `unreviewed` at the prompt or use `--allow-unreviewed` only after restricting repository write access. To supply the review policy on the command line, specify `--reviewer <github-username>` or `--allow-unreviewed`; `--yes` confirms the subscription-wide grants. Optionally override `--resource-group` or `--app-registration-name`; use `mise run bootstrap-beta -- --help` for all options. Provider registration can take several minutes.
 
 For manual setup:
 
