@@ -732,7 +732,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       expect(await profile('')).toMatchObject({ status: 401 });
       expect(await profile(alice)).toEqual({
         status: 200,
-        body: { username: 'Alice_Plays', record: { played: 0, wins: 0, draws: 0, losses: 0 }, active: [], moreActive: false, games: [], next: null },
+        body: { username: 'Alice_Plays', rating: 1500, record: { played: 0, wins: 0, draws: 0, losses: 0 }, active: [], moreActive: false, games: [], next: null },
       });
 
       const won = await create(alice);
@@ -760,6 +760,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       expect(history.status).toBe(200);
       expect(history.body).toEqual({
         username: 'Alice_Plays',
+        rating: 1500,
         record: { played: 2, wins: 1, draws: 1, losses: 0 },
         // Unfinished games are listed apart from the history, most recently played first.
         active: [
@@ -905,6 +906,9 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
           white: { username: names.white, rating: 1480 },
           black: { username: names.black, rating: 1520 },
         });
+        const cookies = { white: white === host ? hostCookie : guestCookie, black: black === host ? hostCookie : guestCookie };
+        expect(await play('/api/profile', { cookie: cookies.white })).toMatchObject({ status: 200, body: { username: names.white, rating: 1480 } });
+        expect(await play('/api/profile', { cookie: cookies.black })).toMatchObject({ status: 200, body: { username: names.black, rating: 1520 } });
 
         const history = await db.query(
           `SELECT r.side, u.username, r.score::float AS score, r.opponent_rating, r.expected_score::float AS expected, r.k_factor,

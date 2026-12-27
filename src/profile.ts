@@ -46,10 +46,12 @@ function span(className: string, text: string): HTMLSpanElement {
   return element;
 }
 
-/** The /profile page: the signed-in player's active games and game history, plus states for signed-out and unnamed accounts. */
+/** The /profile page: the signed-in player's rating, active games and game history, plus states for signed-out and unnamed accounts. */
 export function initProfile({ onExpired }: { onExpired: () => void }): { update: (session: Session) => void } {
   const root = query<HTMLElement>('#profile');
   const title = query<HTMLElement>('#profile-title');
+  const rating = query<HTMLElement>('#profile-rating');
+  const ratingValue = query<HTMLSpanElement>('#profile-rating > span');
   const summary = query<HTMLElement>('#profile-summary');
   const signIn = query<HTMLElement>('#profile-sign-in');
   const activePanel = query<HTMLElement>('#profile-active');
@@ -164,16 +166,18 @@ export function initProfile({ onExpired }: { onExpired: () => void }): { update:
       return;
     }
     const hadFocus = document.activeElement === more || document.activeElement === retry;
-    if (!body || !Array.isArray(body.games)) {
+    if (!body || !Array.isArray(body.games) || !Number.isInteger(body.rating)) {
       failedPage = before;
       status.textContent = before
         ? 'Couldn’t load older games. Check your connection and try again.'
-        : 'Couldn’t load your games. Check your connection and try again.';
+        : 'Couldn’t load your profile. Check your connection and try again.';
       more.hidden = true;
       retry.hidden = false;
       if (hadFocus) retry.focus();
       return;
     }
+    ratingValue.textContent = String(body.rating);
+    rating.hidden = false;
     if (body.record) summary.textContent = recordSummary(body.record);
     if (body.active) showActive(body.active, body.moreActive === true);
     rows.append(...body.games.map(renderFinished));
@@ -210,6 +214,8 @@ export function initProfile({ onExpired }: { onExpired: () => void }): { update:
     activeStatus.textContent = '';
     activePanel.hidden = table.hidden = retry.hidden = more.hidden = create.hidden = true;
     status.textContent = '';
+    rating.hidden = true;
+    ratingValue.textContent = '';
     historyPanel.hidden = accountPanel.hidden = name === null;
     signIn.hidden = user !== null;
     title.textContent = name ?? 'Your profile';

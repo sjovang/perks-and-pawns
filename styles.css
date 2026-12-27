@@ -357,6 +357,8 @@ h2, p { margin: 0; }
 .profile { width: min(100%, 720px); margin: 0 auto; padding-top: clamp(8px, 3vw, 24px); }
 .profile [hidden] { display: none; }
 .profile h1 { margin: 0; font-size: 32px; line-height: 1.15; letter-spacing: -.03em; overflow-wrap: anywhere; text-wrap: balance; }
+.profile-rating { margin-top: 6px; color: var(--muted); font-size: 16px; line-height: 1.5; }
+.profile-rating span { color: var(--ink); font-family: var(--mono); }
 .profile-summary { min-block-size: 1.5em; margin-top: 8px; color: var(--muted); font-size: 16px; line-height: 1.5; }
 .profile-sign-in { display: flex; flex-wrap: wrap; gap: var(--action-gap); margin-top: 20px; }
 .profile-panel { margin-top: 40px; }
