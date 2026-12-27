@@ -31,7 +31,7 @@ Click a movable piece and then a highlighted destination, or drag the piece ther
 
 With a keyboard, press Tab to enter the board, use the arrow keys to navigate in your view's orientation, and press Space or Enter to select a piece or move it to a highlighted square. Press Tab again to leave the board. The visible file and rank labels follow the board's orientation. On a narrow screen, the expanded board has an optional precision view with larger squares.
 
-The same fog rules apply for all inputs. Fog of war is always on and shows each player only squares adjacent to their own pieces, unless a power reveals more.
+Fog of war is on by default and shows each player only squares near their own pieces, unless a power reveals more. The host can turn it off in **Game setup** to give both players full board visibility and remove the fog threat markers. Check warnings still appear.
 
 The **Log** below the board shows completed moves and activated power-ups, newest first. Both players see the power-up name, but its target and any private results aren't shown in the log. You can see both squares for your own moves. For an opponent's move, a square is shown only if you could see the piece on it when it left or arrived. Opponent moves recorded before the log was added stay hidden.
 
@@ -47,7 +47,7 @@ During a match, **Concede** ends the game in your opponent's favor. You can **Of
 
 ## Power-ups
 
-Before play, the host chooses a frequency of 6, 8, or 10 completed moves **per player**. White and then Black each select and confirm a different ban from a row of five randomly drawn cards. On narrow screens, scroll the row sideways to see all five. The status above the board shows when your next power is due. When it's due, choose from up to two playable cards before making your regular move. You can dismiss an in-game power offer to review the board or help, then resume it from the game view. Return to the lobby to create a game with a new setup and draft.
+Before play, the host chooses a frequency of 6, 8, or 10 completed moves **per player**. White and then Black each select and confirm a different ban from a row of five randomly drawn cards. Fog-only cards are left out of the draft and offers if fog is off. On narrow screens, scroll the row sideways to see all five. The status above the board shows when your next power is due. When it's due, choose from up to two playable cards before making your regular move. You can dismiss an in-game power offer to review the board or help, then resume it from the game view. Return to the lobby to create a game with a new setup and draft.
 
 Both players share one pool. Activating a card removes it; unchosen cards stay in the pool. If no unused card is playable when a power is due, the pool immediately refills and the offer is drawn from the playable cards. The two pre-game bans remain in effect for the entire match.
 

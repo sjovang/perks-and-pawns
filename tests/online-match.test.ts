@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { Match, type MatchEvent } from '../src/online-match';
 import { powers } from '../src/powerups';
 
-function started(interval = 6) {
+function started(interval = 6, fogOfWar?: boolean) {
   const game = new Match();
-  game.act('white', { type: 'setup', interval });
+  game.act('white', { type: 'setup', interval, fogOfWar });
   game.act('white', { type: 'ban', id: game.draft[0] });
   game.act('black', { type: 'ban', id: game.draft[1] });
   return game;
@@ -34,6 +34,38 @@ describe('multiplayer match', () => {
     expect(game.view('white').board[5][0]).toEqual({ side: 'black', type: 'pawn' });
     game.board[5][0] = { side: 'black', type: 'pawn', concealed: 2 };
     expect(game.view('white').board[5][0]).toBeNull();
+  });
+
+  it('shows the whole board without fog markers, but still enforces legal moves and reports check', () => {
+    const game = started(6, false);
+    game.board = game.board.map(rank => rank.map(() => null));
+    game.board[7][0] = { side: 'white', type: 'king' };
+    game.board[4][4] = { side: 'white', type: 'rook' };
+    game.board[2][0] = { side: 'black', type: 'king' };
+    game.board[2][4] = { side: 'black', type: 'rook', concealed: 2 };
+
+    const snapshot = game.toSnapshot();
+    const restored = Match.fromSnapshot(JSON.parse(JSON.stringify(snapshot)));
+    for (const side of ['white', 'black'] as const) {
+      const view = restored.view(side);
+      expect(view).toMatchObject({ fogOfWar: false, threatened: [], attacking: [], attackTargets: [] });
+      expect(view.visible).toHaveLength(64);
+      expect(view.board[2][4]).toMatchObject({ side: 'black', type: 'rook' });
+      expect(view.board[4][4]).toMatchObject({ side: 'white', type: 'rook' });
+    }
+
+    delete snapshot.fogOfWar;
+    const legacy = Match.fromSnapshot(snapshot).view('white');
+    expect(legacy).toMatchObject({ fogOfWar: true, threatened: ['4,4'], attacking: ['4,4'], attackTargets: ['2,4'] });
+    expect(legacy.board[2][4]).toBeNull();
+
+    expect(restored.view('white').options['4,4']).toContainEqual([2, 4]);
+    expect(restored.view('white').options['4,4']).not.toContainEqual([0, 4]);
+    expect(() => restored.act('white', { type: 'move', from: [4, 4], to: [0, 4] })).toThrow();
+    expect(restored.act('white', { type: 'move', from: [4, 4], to: [2, 4] })[0]).toMatchObject({
+      opponentVisibility: { from: true, to: true },
+    });
+    expect(restored.view('black')).toMatchObject({ checked: true, lastMove: [[4, 4], [2, 4]] });
   });
 
   it('remembers your own decoy without lifting fog around it', () => {
@@ -164,7 +196,7 @@ describe('multiplayer match', () => {
 
   it('records accepted actions as events and leaves state unchanged when an action is rejected', () => {
     const game = new Match();
-    expect(game.act('white', { type: 'setup', interval: 6 })).toEqual([{ type: 'setup', side: 'white', interval: 6, draft: game.draft }]);
+    expect(game.act('white', { type: 'setup', interval: 6 })).toEqual([{ type: 'setup', side: 'white', interval: 6, fogOfWar: true, draft: game.draft }]);
     expect(game.act('white', { type: 'ban', id: game.draft[0] })).toEqual([{ type: 'ban', side: 'white', power: game.draft[0] }]);
     game.act('black', { type: 'ban', id: game.draft[1] });
     const before = game.toSnapshot();

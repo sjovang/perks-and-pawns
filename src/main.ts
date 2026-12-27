@@ -54,6 +54,7 @@ const invitePanel = element<HTMLElement>('#room-invite');
 const inviteLink = element<HTMLInputElement>('#invite-link');
 const inviteFeedback = element<HTMLElement>('#invite-feedback');
 const intervalOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="power-interval"]')];
+const fogOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="fog-of-war"]')];
 const setupStart = element<HTMLButtonElement>('#setup-start');
 const powerReview = element<HTMLButtonElement>('#power-review');
 const banConfirm = element<HTMLButtonElement>('#ban-confirm');
@@ -235,7 +236,7 @@ function updatePowerControls() {
   powerResume.hidden = stage?.mode !== 'review';
   targetPrompt.hidden = !targeting;
   powerActivation.hidden = !previewing;
-  for (const option of intervalOptions) option.disabled = pending;
+  for (const option of [...intervalOptions, ...fogOptions]) option.disabled = pending;
   setupStart.textContent = pending && stage?.kind === 'setup' ? 'Saving settings…' : 'Save settings';
   setPowerButtonPending(setupStart, pending);
   setText(element('#setup-error'), stage?.kind === 'setup' ? error : '');
@@ -320,7 +321,7 @@ async function submitPowerAction(action: Extract<MatchAction, { type: 'setup' | 
     const rejected = status === 400 || status === 409;
     stage.pending = false;
     stage.error = rejected ? {
-      setup: 'Could not save this setup. Choose a frequency and try again.',
+      setup: 'Could not save these settings. Check your choices and try again.',
       ban: 'Could not confirm this ban. Try again or select another card.',
       power: 'Could not activate this power. Try again or choose another card.',
     }[action.type] : status === 401 || status === 404
@@ -914,7 +915,8 @@ setupPanel.addEventListener('submit', event => {
   event.preventDefault();
   if (powerStage?.kind !== 'setup') return;
   const choice = intervalOptions.find(option => option.checked);
-  if (choice) void submitPowerAction({ type: 'setup', interval: Number(choice.value) });
+  const fog = fogOptions.find(option => option.checked);
+  if (choice && fog) void submitPowerAction({ type: 'setup', interval: Number(choice.value), fogOfWar: fog.value === 'on' });
 });
 banConfirm.addEventListener('click', () => {
   if (powerStage?.kind !== 'ban' || powerStage.mode !== 'dialog' || !powerStage.ban) return;
@@ -1143,6 +1145,7 @@ async function refresh(force = false) {
     if (isPregame) {
       if (enteringPowerStage && powerStage?.kind === 'setup') {
         for (const option of intervalOptions) option.checked = Number(option.value) === next.interval;
+        for (const option of fogOptions) option.checked = (option.value === 'on') === next.fogOfWar;
       }
       renderPregame(next);
       if (enteringPowerStage && powerStage?.kind === 'ban') openPowerChoice();

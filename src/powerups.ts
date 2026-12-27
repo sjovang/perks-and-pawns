@@ -23,8 +23,14 @@ export const powers = [
 
 export type PowerId = typeof powers[number]['id'];
 export type CapturedPawn = { side: Side; square: Square };
-export type PowerState = { board: Board; captured: CapturedPawn[]; reveal: Set<string>; message: string };
+export type PowerState = { board: Board; captured: CapturedPawn[]; reveal: Set<string>; message: string; fogOfWar?: boolean };
 export type PowerTarget = { value: string; label: string };
+
+const fogPowers = new Set<PowerId>(['recon', 'scout', 'sentry', 'radar', 'watch', 'smoke', 'royal', 'crossroads']);
+
+export function matchPowerIds(fogOfWar = true): PowerId[] {
+  return powers.filter(({ id }) => fogOfWar || !fogPowers.has(id)).map(({ id }) => id);
+}
 
 export function isPowerDue(completedMoves: number, interval: number, lastRewarded: number): boolean {
   return completedMoves > 0 && completedMoves % interval === 0 && lastRewarded !== completedMoves;
@@ -117,7 +123,7 @@ function attackedSquares(board: Board, row: number, col: number): Square[] {
 export function targets(id: PowerId, state: PowerState, side: Side): PowerTarget[] {
   const { board, captured } = state;
   const options: PowerTarget[] = [];
-  const visible = visibleSquares(board, side);
+  const visible = state.fogOfWar === false ? null : visibleSquares(board, side);
   if (id === 'radar') return ['Northwest', 'Northeast', 'Southwest', 'Southeast'].map((label, index) => ({ value: String(index), label }));
   if (id === 'sub') return captured.flatMap((pawn, index) => {
     const [r, c] = pawn.square;
@@ -131,7 +137,7 @@ export function targets(id: PowerId, state: PowerState, side: Side): PowerTarget
     const opponentHalf = side === 'white' ? r < board.length / 2 : r >= board.length / 2;
     const valid =
       id === 'scout' || id === 'crossroads' ||
-      (id === 'decoy' && visible.has(`${r},${c}`) && !piece) ||
+      (id === 'decoy' && !piece && (!visible || visible.has(`${r},${c}`))) ||
       (id === 'upgrade' && own && piece.type === 'pawn' && !piece.upgraded) ||
       (id === 'field-promotion' && own && piece.type === 'pawn' && opponentHalf) ||
       (id === 'sentry' && own) ||
@@ -163,11 +169,11 @@ export function boardTargets(id: PowerId, state: PowerState, side: Side): { squa
 }
 
 export function eligiblePowers(state: PowerState, side: Side, banned: readonly PowerId[]): PowerId[] {
-  return powers.filter(power => {
-    if (banned.includes(power.id)) return false;
-    if (power.id === 'recon' || power.id === 'royal' || power.id === 'expand') return true;
-    return targets(power.id, state, side).length > 0;
-  }).map(power => power.id);
+  return matchPowerIds(state.fogOfWar).filter(id => {
+    if (banned.includes(id)) return false;
+    if (id === 'recon' || id === 'royal' || id === 'expand') return true;
+    return targets(id, state, side).length > 0;
+  });
 }
 
 export function powerOfferPool(state: PowerState, side: Side, banned: readonly PowerId[], used: readonly PowerId[]) {
