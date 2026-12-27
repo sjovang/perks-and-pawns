@@ -48,6 +48,7 @@ Return to the lobby to start a game with a new setup and draft.
 | What you see | What it means |
 | --- | --- |
 | Visible squares | Your pieces reveal nearby squares. Powers can reveal more. |
+| Translucent attacker | If a capture ends on a fogged square, only the player who lost the piece sees the attacker until they complete their next move. Hover, focus, or tap the square for an explanation. The square stays fogged and nearby squares stay hidden. |
 | Red dashed `!` | Your piece is threatened by a hidden opponent. Intervening pieces still block attacks; the marker doesn't identify the attacker or its location. |
 | Gold `+` and dashed square | Your piece threatens an unseen opponent on the marked square. Its type stays hidden. |
 | Red `CHECK` | Your king is in check, also announced in the player indicator and status. Unsafe moves are not offered and cannot execute, including against hidden attackers. Pieces without legal moves cannot be selected. |
@@ -59,8 +60,8 @@ The log shows numbered moves newest first, with White and Black side by side. Po
 
 | Opponent action | What the log reveals |
 | --- | --- |
-| Move | Only endpoints where you saw the piece leave or arrive. The type is shown if at least one endpoint was visible and the type was recorded or verified by replay. |
-| Capture | The captured piece, but not a hidden attacker. |
+| Move | Only endpoints where you saw the piece leave or arrive, except for capture destinations. The type is shown if at least one endpoint was visible and the type was recorded or verified by replay. |
+| Capture | The destination and the piece taken, even if the destination was fogged. This does not reveal a hidden origin or add the hidden attacker's type to the log. |
 | Promotion or castling | Promotion when the destination was visible; castling when both endpoints were visible. |
 | Move recorded before the log existed | Stays hidden. |
 

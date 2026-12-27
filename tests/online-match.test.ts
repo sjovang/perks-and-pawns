@@ -61,6 +61,38 @@ describe('multiplayer match', () => {
     expect(game.view('white').board[5][0]).toBeNull();
   });
 
+  it.each([
+    { fog: true, lookout: false, glimpse: '3,4' },
+    { fog: true, lookout: true, glimpse: null },
+    { fog: false, lookout: false, glimpse: null },
+  ])('renders a capture glimpse only on a fogged landing ($fog, $lookout)', ({ fog, lookout, glimpse }) => {
+    const game = started(6, fog);
+    game.board = game.board.map(rank => rank.map(() => null));
+    game.board[7][0] = { side: 'white', type: 'king' };
+    game.board[7][4] = { side: 'white', type: 'rook' };
+    game.board[3][4] = { side: 'black', type: 'knight' };
+    game.board[0][7] = { side: 'black', type: 'king' };
+    if (lookout) game.board[2][3] = { side: 'black', type: 'pawn' };
+
+    game.act('white', { type: 'move', from: [7, 4], to: [3, 4] });
+    expect(game.view('white').captureGlimpse).toBeNull();
+    const saved = game.toSnapshot();
+    const restored = Match.fromSnapshot(saved);
+    const black = restored.view('black');
+    expect(black.captureGlimpse).toBe(glimpse);
+    expect(black.visible.includes('3,4')).toBe(!glimpse);
+    expect(black.board[3][4]).toEqual({ side: 'white', type: 'rook' });
+    if (glimpse) {
+      const expanded = Match.fromSnapshot({ ...saved, phase: 'choice', banned: ['watch', 'scout'], offered: ['expand'] });
+      expanded.act('black', { type: 'power', id: 'expand' });
+      expect(expanded.view('black').captureGlimpse).toBe('4,5');
+      expect(expanded.view('black').board[4][5]).toEqual({ side: 'white', type: 'rook' });
+      expanded.act('black', { type: 'move', from: [1, 8], to: [1, 7] });
+      expect(expanded.view('black').captureGlimpse).toBeNull();
+      expect(expanded.view('black').board[4][5]).toBeNull();
+    }
+  });
+
   it('shows the whole board without fog markers, but still enforces legal moves and reports check', () => {
     const game = started(6, false);
     game.board = game.board.map(rank => rank.map(() => null));

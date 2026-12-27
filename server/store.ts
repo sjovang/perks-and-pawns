@@ -85,17 +85,17 @@ function gameLog(events: HistoryEvent[], side: Side, legacyPieces?: ReturnType<t
     const own = event.side === side;
     const fromVisible = own || event.opponentVisibility?.from;
     const toVisible = own || event.opponentVisibility?.to;
+    const captured = event.capture && (own || event.capture.side === side) ? event.capture : null;
     const piece = event.piece ?? legacyPieces?.[moves.length] ?? (event.promoted ? 'pawn' : event.castled ? 'king' : undefined);
     moves.push({
       side: event.side,
       from: fromVisible ? squareName(boardSize, ...event.from) : null,
-      to: toVisible ? squareName(boardSize, ...event.to) : null,
+      to: toVisible || captured ? squareName(boardSize, ...event.to) : null,
       ...(piece && (fromVisible || toVisible) ? { piece } : {}),
       ...(event.promoted && toVisible ? { promotion: event.promotion ?? 'queen' } : {}),
       ...(event.castled && (own || (event.opponentVisibility?.from && event.opponentVisibility.to)) ? { castled: true } : {}),
       // Capture feedback describes the piece taken or lost, never the hidden attacker.
-      ...(event.capture && (own || event.capture.side === side)
-        ? { captureSquare: squareName(boardSize, ...event.capture.square), capturedType: event.capture.type } : {}),
+      ...(captured ? { captureSquare: squareName(boardSize, ...captured.square), capturedType: captured.type } : {}),
     });
   }
   return { moves, powerUses };
