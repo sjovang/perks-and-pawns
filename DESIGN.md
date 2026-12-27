@@ -14,5 +14,6 @@ The dark, warm palette and pixel-art pieces belong to the same game world. Keep 
 ## Reusable patterns
 
 - Use `.text-button` for secondary actions and `.power-confirm` for primary actions. Close buttons in native dialogs use labeled, decorative SVGs and the standalone hit size.
+- The lobby shows a static board (`src/showcase.ts`) built from the real sprites, fog, and threat helpers so it matches live play, followed by a scroll-snap carousel of the power-up cards. Piece art lives in `src/piece-art.ts` and card markup in `src/power-card.ts`.
 - The first keyboard stop is a skip link to the main landmark. Keep focus visible when navigating with the keyboard.
 - Profile tables retain row and column headers at every width. At 520px and below, the columns share the available space and cell content wraps rather than requiring horizontal page scrolling.
