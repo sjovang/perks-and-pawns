@@ -6,6 +6,8 @@ import type { MatchAction } from './online-match';
 import type { ActionResult, ConfirmedMove, GameStore, MoveLogEntry, PlayerView } from '../server/store';
 import { canAnimateLanding, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
 
+const svgNamespace = 'http://www.w3.org/2000/svg';
+
 function element<T extends Element>(selector: string): T {
   const result = document.querySelector<T>(selector);
   if (!result) throw new Error(`Missing element: ${selector}`);
@@ -180,6 +182,12 @@ function renderPowerChoice(stage: PowerStage) {
     button.className = 'power-card';
     button.dataset.power = id;
     button.disabled = banning && banned.includes(id);
+    const art = document.createElementNS(svgNamespace, 'svg');
+    art.classList.add('power-card-art');
+    art.setAttribute('aria-hidden', 'true');
+    const illustration = document.createElementNS(svgNamespace, 'use');
+    illustration.setAttribute('href', `/power-art.svg#${id}`);
+    art.append(illustration);
     const heading = document.createElement('span');
     heading.className = 'power-card-heading';
     const title = document.createElement('strong');
@@ -197,7 +205,7 @@ function renderPowerChoice(stage: PowerStage) {
     }
     const description = document.createElement('span');
     description.textContent = power.description;
-    button.append(heading, description);
+    button.append(art, heading, description);
     button.addEventListener('click', () => {
       if (powerStage !== stage || stage.mode !== 'dialog' || stage.pending || sending) return;
       if (banning) {

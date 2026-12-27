@@ -43,7 +43,7 @@ Move dots show possible attempts based only on visible information; hidden piece
 
 ## Power-ups
 
-Before play, White chooses a frequency of 6, 8, or 10 completed moves **per player**. Each player selects and confirms a different ban from five randomly drawn cards. The status above the board shows when your next power is due. On your next turn after each interval, choose one of two eligible, non-banned cards before making your regular move. You can dismiss a required decision to review the board or help, then resume it from the game view. Return to the lobby to create a game with a new setup and draft.
+Before play, White chooses a frequency of 6, 8, or 10 completed moves **per player**. Each player selects and confirms a different ban from a row of five randomly drawn cards. On narrow screens, scroll the row sideways to see all five. The status above the board shows when your next power is due. On your next turn after each interval, choose one of two eligible, non-banned cards before making your regular move. You can dismiss a required decision to review the board or help, then resume it from the game view. Return to the lobby to create a game with a new setup and draft.
 
 For powers that need a target, choose a highlighted piece or square. Scout and Night Watch preview the area before activation. For Radar, choose one of four labeled quadrants and confirm the preview. Use the arrow keys and Space or Enter to choose a board square with a keyboard; **Back to cards** lets you change your power before activating it. Persistent piece effects are labeled for the player who owns the affected piece.
 
