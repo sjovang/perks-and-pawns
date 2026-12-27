@@ -135,17 +135,45 @@ def ensure_app(config):
     return app
 
 
-def ensure_federation(app_id, repo):
+def oidc_subject_prefix(repo):
+    template = github("GET", f"repos/{repo}/actions/oidc/customization/sub")
+    if not isinstance(template, dict) or template.get("use_default") is not True:
+        raise BootstrapError("The repository uses a custom OIDC subject template; configure federated credentials manually.")
+    owner, name = repo.split("/")
+    prefix = template.get("sub_claim_prefix")
+    immutable = template.get("use_immutable_subject")
+    if immutable is True:
+        pattern = rf"repo:{re.escape(owner)}@[0-9]+/{re.escape(name)}@[0-9]+"
+    elif immutable is False:
+        pattern = rf"repo:{re.escape(owner)}/{re.escape(name)}"
+    else:
+        raise BootstrapError("GitHub did not report the repository's OIDC subject format; inspect its settings before continuing.")
+    if not isinstance(prefix, str) or not re.fullmatch(pattern, prefix, re.IGNORECASE):
+        raise BootstrapError("GitHub returned an unexpected OIDC subject prefix; inspect its settings before continuing.")
+    return prefix
+
+
+def ensure_federation(app_id, repo, prefix):
     credentials = az("ad", "app", "federated-credential", "list", "--id", app_id)
-    for name, subject in (
-        ("github-main", f"repo:{repo}:ref:refs/heads/main"),
-        ("github-beta", f"repo:{repo}:environment:beta"),
-    ):
+    changes = []
+    for name, context in (("github-main", "ref:refs/heads/main"), ("github-beta", "environment:beta")):
+        subject = f"{prefix}:{context}"
         expected = {"name": name, "issuer": ISSUER, "subject": subject, "audiences": [AUDIENCE]}
         existing = next((credential for credential in credentials if credential["name"] == name), None)
         if existing:
             if any(existing.get(key) != value for key, value in expected.items()):
-                raise BootstrapError(f"Federated credential {name} has different settings; inspect it before retrying.")
+                legacy = {**expected, "subject": f"repo:{repo}:{context}"}
+                if subject == legacy["subject"] or any(existing.get(key) != value for key, value in legacy.items()):
+                    raise BootstrapError(f"Federated credential {name} has different settings; inspect it before retrying.")
+                changes.append(("update", name, expected))
+        else:
+            changes.append(("create", name, expected))
+    for action, name, expected in changes:
+        if action == "update":
+            parameters = {key: value for key, value in expected.items() if key != "name"}
+            az("ad", "app", "federated-credential", "update", "--id", app_id,
+               "--federated-credential-id", name, "--parameters", json.dumps(parameters))
+            print(f"Updated {name} to the repository's current OIDC subject.")
         else:
             az("ad", "app", "federated-credential", "create", "--id", app_id,
                "--parameters", json.dumps(expected))
@@ -211,14 +239,16 @@ def bootstrap(config):
     if account["tenantId"] != active["tenantId"]:
         raise BootstrapError(f"Azure CLI active tenant differs from the subscription tenant. Run az login --tenant {account['tenantId']} and retry.")
     command("gh", "api", f"repos/{config.repo}")
+    subject_prefix = oidc_subject_prefix(config.repo)
     print(f"Target: {config.repo}, subscription {subscription}, tenant {account['tenantId']}.")
     print("This grants Contributor, Role Based Access Control Administrator and AcrPush over the entire subscription.")
+    print("Existing bootstrap-managed legacy GitHub federated credentials may be updated to match the repository's OIDC subject.")
     if not config.yes and input("Type yes to continue: ").strip() != "yes":
         raise BootstrapError("Cancelled; no changes made.")
     ensure_environment(config)
     app = ensure_app(config)
     app_id = app["appId"]
-    ensure_federation(app_id, config.repo)
+    ensure_federation(app_id, config.repo, subject_prefix)
     ensure_roles(config, ensure_principal(app_id))
     for provider in PROVIDERS:
         az("provider", "register", "--namespace", provider, "--subscription", subscription)
