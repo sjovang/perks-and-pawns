@@ -82,7 +82,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await call(before.url, '/healthz')).status).toBe(200);
     expect((await call(before.url, '/readyz')).status).toBe(503);
     const results = await Promise.all([migrate(db), migrate(db), migrate(db)]);
-    expect(results.flat()).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(results.flat()).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(await migrate(db)).toEqual([]);
     expect((await call(before.url, '/readyz')).status).toBe(200);
     await stopInstance(before);
@@ -464,6 +464,42 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
 
     expect((await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] })).status).toBe(200);
     expect(await view(white.token)).toMatchObject({ powerUses, moves: [{ side: 'white', from: 'e2', to: 'e4' }] });
+  });
+
+  it('shares reactions between seats and enforces a per-seat cooldown across server instances', async () => {
+    const first = await startInstance();
+    const second = await startInstance();
+    const host = (await call(first.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const guest = (await call(second.url, `${room}/join`, { method: 'POST' })).body;
+    const act = (base: string, token: string, body: unknown) => call(base, `${room}/action`, { method: 'POST', token, body });
+    const react = (base: string, token: string, emoji: string) => act(base, token, { type: 'react', emoji });
+    const view = async (base: string, token: string) => (await call(base, room, { token })).body;
+    expect((await react(first.url, host.token, '👏')).status).toBe(409);
+    await db.query(`UPDATE games SET snapshot = snapshot || '{"phase":"playing"}'::jsonb WHERE id = $1`, [host.id]);
+    expect((await react(first.url, 'invalid', '👏')).status).toBe(401);
+    expect((await react(first.url, host.token, 'arbitrary text')).status).toBe(400);
+
+    const race = await Promise.all([react(first.url, host.token, '👏'), react(second.url, host.token, '👏')]);
+    expect(race.map(response => response.status).sort()).toEqual([200, 429]);
+    expect(await view(first.url, host.token)).toMatchObject({ opponentReaction: null, turn: 'white', moves: [] });
+    expect(await view(second.url, guest.token)).toMatchObject({
+      opponentReaction: { emoji: '👏', sentAt: expect.any(Number) }, turn: 'white', moves: [],
+    });
+    expect((await react(second.url, guest.token, '👍')).status).toBe(200);
+    expect((await view(first.url, host.token)).opponentReaction.emoji).toBe('👍');
+
+    await db.query("UPDATE game_seats SET reaction_sent_at = now() - interval '2 seconds' WHERE game_id = $1 AND side = $2", [host.id, host.side]);
+    expect((await react(second.url, host.token, '🤔')).status).toBe(429);
+    await db.query("UPDATE game_seats SET reaction_sent_at = now() - interval '4 seconds' WHERE game_id = $1 AND side = $2", [host.id, host.side]);
+    expect((await view(second.url, guest.token)).opponentReaction.emoji).toBe('👏');
+    expect((await react(first.url, host.token, '🤔')).status).toBe(200);
+    expect((await view(second.url, guest.token)).opponentReaction.emoji).toBe('🤔');
+    await db.query("UPDATE game_seats SET reaction_sent_at = now() - interval '7 seconds' WHERE game_id = $1 AND side = $2", [host.id, host.side]);
+    expect((await view(second.url, guest.token)).opponentReaction).toBeNull();
+    expect((await act(first.url, host.token, { type: 'concede' })).status).toBe(200);
+    expect((await react(second.url, guest.token, '👏')).status).toBe(409);
+    expect((await view(first.url, host.token)).opponentReaction).toBeNull();
   });
 
   it.each([true, false])('requires a draw response (accept: %s) before the recipient can move', async accept => {

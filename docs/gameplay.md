@@ -35,6 +35,7 @@ Return to the lobby to start a game with a new setup and draft.
 | Keyboard | Tab into the board, use arrows in the displayed orientation, and press Space or Enter to select or move. Tab leaves the board. Use the same controls to target powers. |
 | Narrow screens | Use the expanded board's precision view for larger squares. File and rank labels follow the board orientation on all four sides. |
 | Audio and motion | Audio starts after the first interaction. Capture effects scale with piece value (1/3/3/5/9); reduced motion uses a brief highlight instead. |
+| Reactions | Select a pixel-art reaction below the board to splash it briefly over both players’ boards. Either player can react on any turn, once every three seconds. |
 | Reconnect | Copy the game link from the player area and reopen it in the original browser. Returning to the lobby preserves your seat; clearing browser data loses access to it. |
 
 | Special move | Rule |

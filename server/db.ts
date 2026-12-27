@@ -163,6 +163,13 @@ export const migrations: { version: number; name: string; sql: string }[] = [
       ON CONFLICT DO NOTHING;
     `,
   },
+  {
+    version: 7,
+    name: 'seat-reactions',
+    sql: `
+      ALTER TABLE game_seats ADD COLUMN reaction_emoji text, ADD COLUMN reaction_sent_at timestamptz;
+    `,
+  },
 ];
 
 export const latestSchemaVersion = Math.max(...migrations.map(migration => migration.version));
