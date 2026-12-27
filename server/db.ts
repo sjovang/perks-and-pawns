@@ -113,10 +113,24 @@ export const migrations: { version: number; name: string; sql: string }[] = [
         CHECK (username ~ '^[A-Za-z0-9][A-Za-z0-9_-]{5,31}$') NOT VALID;
     `,
   },
+  {
+    version: 5,
+    name: 'game-players',
+    // Links a seat to the account that created or joined it. Unlike seat credentials, links outlive seat cleanup; deleting either side removes the link.
+    sql: `
+      CREATE TABLE game_players (
+        game_id text NOT NULL REFERENCES games (id) ON DELETE CASCADE,
+        side text NOT NULL CHECK (side IN ('white', 'black')),
+        user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        PRIMARY KEY (game_id, side),
+        UNIQUE (user_id, game_id)
+      );
+    `,
+  },
 ];
 
 export const latestSchemaVersion = Math.max(...migrations.map(migration => migration.version));
-const appTables = ['games', 'game_seats', 'game_events', 'users', 'user_identities', 'user_sessions'];
+const appTables = ['games', 'game_seats', 'game_events', 'game_players', 'users', 'user_identities', 'user_sessions'];
 
 export async function migrate(pool: pg.Pool, log: (message: string) => void = () => {}): Promise<number[]> {
   const client = await pool.connect();

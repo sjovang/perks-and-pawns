@@ -46,10 +46,13 @@ async function stopInstance(instance: Instance) {
   instances.splice(instances.indexOf(instance), 1);
 }
 
-async function call(base: string, path: string, init: { method?: string; token?: string; body?: unknown } = {}) {
+async function call(base: string, path: string, init: { method?: string; token?: string; body?: unknown; cookie?: string } = {}) {
   const response = await fetch(base + path, {
     method: init.method ?? 'GET',
-    headers: { ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}), ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
+    headers: {
+      ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}), ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init.cookie ? { cookie: init.cookie } : {}),
+    },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   });
   return { status: response.status, body: await response.json() };
@@ -79,7 +82,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await call(before.url, '/healthz')).status).toBe(200);
     expect((await call(before.url, '/readyz')).status).toBe(503);
     const results = await Promise.all([migrate(db), migrate(db), migrate(db)]);
-    expect(results.flat()).toEqual([1, 2, 3, 4]);
+    expect(results.flat()).toEqual([1, 2, 3, 4, 5]);
     expect(await migrate(db)).toEqual([]);
     expect((await call(before.url, '/readyz')).status).toBe(200);
     await stopInstance(before);
@@ -653,6 +656,138 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       const login = () => fetch(`${limited.url}/api/auth/discord/login`, { redirect: 'manual' });
       expect((await login()).headers.get('location')).toContain(`${idp.provider.issuer}/authorize?`);
       expect((await login()).headers.get('location')).toBe('/?signin=throttled');
+    });
+
+    it('lists games created or joined while signed in, newest first, with opponents and player-first results', async () => {
+      const named = async (subject: string, username: string) => {
+        const { cookie } = await signIn(subject);
+        expect((await send(cookie, '/api/auth/username', 'POST', { username })).status).toBe(200);
+        return cookie;
+      };
+      const alice = await named('subject-history-a', 'Alice_Plays');
+      const bob = await named('subject-history-b', 'Bob_Plays');
+      const profile = (cookie: string, query = '') => call(app.url, `/api/profile${query}`, { cookie });
+      const create = async (cookie = '') => (await call(app.url, '/api/rooms', { method: 'POST', cookie })).body as { id: string; token: string; side: string };
+      const join = async (id: string, cookie = '') => (await call(app.url, `/api/rooms/${id}/join`, { method: 'POST', cookie })).body as { token: string; side: string };
+      async function begin(id: string, host: { token: string; side: string }, guest: { token: string; side: string }) {
+        const act = (token: string, body: unknown) => call(app.url, `/api/rooms/${id}/action`, { method: 'POST', token, body });
+        expect((await act(host.token, { type: 'setup', interval: 6 })).status).toBe(200);
+        const { draft } = (await call(app.url, `/api/rooms/${id}`, { token: host.token })).body;
+        const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
+        expect((await act(white.token, { type: 'ban', id: draft[0] })).status).toBe(200);
+        expect((await act(black.token, { type: 'ban', id: draft[1] })).status).toBe(200);
+        return act;
+      }
+
+      expect(await profile('')).toMatchObject({ status: 401 });
+      expect(await profile(alice)).toEqual({
+        status: 200,
+        body: { username: 'Alice_Plays', record: { played: 0, wins: 0, draws: 0, losses: 0 }, active: [], moreActive: false, games: [], next: null },
+      });
+
+      const won = await create(alice);
+      const wonGuest = await join(won.id, bob);
+      expect((await (await begin(won.id, won, wonGuest))(wonGuest.token, { type: 'concede' })).status).toBe(200);
+      const drawn = await create();
+      const drawnGuest = await join(drawn.id, alice);
+      await begin(drawn.id, drawn, drawnGuest);
+      await db.query(`UPDATE games SET status = 'finished', result = '{"winner": null, "reason": "agreement"}', finished_at = now() WHERE id = $1`, [drawn.id]);
+      const waiting = await create(alice);
+      // Strict linking: opening an anonymous game while signed in does not add it to the profile.
+      const anonymous = await create();
+      expect((await call(app.url, `/api/rooms/${anonymous.id}`, { token: anonymous.token, cookie: alice })).status).toBe(200);
+      const active = await create(bob);
+      const activeGuest = await join(active.id, alice);
+      // An account holds at most one seat per game, so joining your own game leaves the second seat anonymous.
+      const solo = await create(alice);
+      await join(solo.id, alice);
+
+      const history = await profile(alice);
+      expect(history.status).toBe(200);
+      expect(history.body).toEqual({
+        username: 'Alice_Plays',
+        record: { played: 2, wins: 1, draws: 1, losses: 0 },
+        // Unfinished games are listed apart from the history, most recently played first.
+        active: [
+          { id: solo.id, side: solo.side, opponent: null, status: 'active', startedAt: expect.any(String) },
+          { id: active.id, side: activeGuest.side, opponent: 'Bob_Plays', status: 'active', startedAt: expect.any(String) },
+          { id: waiting.id, side: waiting.side, opponent: null, status: 'waiting', startedAt: expect.any(String) },
+        ],
+        moreActive: false,
+        games: [
+          { side: drawnGuest.side, opponent: null, result: { winner: null, reason: 'agreement' }, startedAt: expect.any(String) },
+          { side: won.side, opponent: 'Bob_Plays', result: { winner: won.side, reason: 'concession' }, startedAt: expect.any(String) },
+        ],
+        next: null,
+      });
+      expect(history.body.active[0].startedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/);
+      expect((await profile(bob)).body).toMatchObject({
+        record: { played: 1, wins: 0, draws: 0, losses: 1 },
+        active: [{ id: active.id, opponent: 'Alice_Plays', status: 'active' }],
+        games: [{ side: wonGuest.side, opponent: 'Alice_Plays', result: { winner: won.side, reason: 'concession' } }],
+      });
+
+      // Activity, not start time, orders active games; the list is capped and says when it is.
+      await db.query(`UPDATE games SET last_activity_at = now() WHERE id = $1`, [waiting.id]);
+      const { rows: [{ id: aliceId }] } = await db.query<{ id: string }>(`SELECT id FROM users WHERE username = 'Alice_Plays'`);
+      expect(await new GameStore(db).activeGames(aliceId, 2)).toEqual({
+        games: [expect.objectContaining({ id: waiting.id }), expect.objectContaining({ id: solo.id })], more: true,
+      });
+
+      // Expired unfinished games drop out; finished games keep their links after seat cleanup.
+      await db.query(`UPDATE games SET last_activity_at = now() - interval '25 hours' WHERE id = $1`, [waiting.id]);
+      await db.query(`UPDATE game_seats SET last_seen_at = now() - interval '25 hours' WHERE game_id = $1`, [won.id]);
+      await new GameStore(db).cleanup();
+      const cleaned = (await profile(alice)).body;
+      expect(cleaned.active.map((game: { id: string }) => game.id)).toEqual([solo.id, active.id]);
+      expect(cleaned.games).toHaveLength(2);
+
+      // Deleting an account removes its links; the opponent keeps the games without the name.
+      expect((await send(bob, '/api/auth/account', 'DELETE')).status).toBe(200);
+      const afterDelete = (await profile(alice)).body;
+      expect(afterDelete.active[1]).toMatchObject({ id: active.id, opponent: null });
+      expect(afterDelete.games.at(-1)).toMatchObject({ opponent: null, result: { winner: won.side } });
+      expect((await profile(bob)).status).toBe(401);
+    });
+
+    it('pages through long histories by exact start time and game ID, and returns to the profile after sign-in', async () => {
+      const login = await get('/api/auth/discord/login?to=profile');
+      const params = idp.approve(login.headers.get('location')!, 'subject-history-pages');
+      const callback = await get(`/api/auth/discord/callback?${params}`, cookieHeader(login));
+      expect(callback.headers.get('location')).toBe('/profile');
+      const cookie = cookieHeader(callback);
+      await send(cookie, '/api/auth/username', 'POST', { username: 'Long_History' });
+      const { rows: [{ id: userId }] } = await db.query<{ id: string }>(`SELECT id FROM users WHERE username = 'Long_History'`);
+      // Pairs of games share a microsecond start time, so pages must split ties by game ID without losing precision.
+      await db.query(
+        `INSERT INTO games (id, snapshot, snapshot_version, status, result, created_at, finished_at)
+         SELECT 'paged-' || lpad(n::text, 2, '0'), '{}', 1, 'finished', '{"winner": "white", "reason": "checkmate"}',
+                timestamptz '2020-01-01 00:00:00.000001+00' + (n / 2) * interval '1 microsecond', now()
+         FROM generate_series(1, 27) AS n`,
+      );
+      await db.query(`INSERT INTO game_players (game_id, side, user_id) SELECT id, 'white', $1 FROM games WHERE id LIKE 'paged-%'`, [userId]);
+      const page = async (query = '') => (await call(app.url, `/api/profile${query}`, { cookie })).body;
+      const first = await page();
+      expect(first.record).toEqual({ played: 27, wins: 27, draws: 0, losses: 0 });
+      expect(first.active).toEqual([]);
+      expect(first.games).toHaveLength(25);
+      // The 25th game, paged-03, shares its start time with paged-02, which must open the next page.
+      expect(first.next).toBe('2020-01-01T00:00:00.000002Z~paged-03');
+      const second = await page(`?before=${encodeURIComponent(first.next)}`);
+      expect(second).not.toHaveProperty('record');
+      expect(second).not.toHaveProperty('active');
+      expect(second.next).toBeNull();
+      const starts = [...first.games, ...second.games].map((game: { startedAt: string }) => game.startedAt);
+      expect(starts).toHaveLength(27);
+      expect(starts.slice(0, 3)).toEqual(['2020-01-01T00:00:00.000014Z', '2020-01-01T00:00:00.000014Z', '2020-01-01T00:00:00.000013Z']);
+      expect(starts.at(-1)).toBe('2020-01-01T00:00:00.000001Z');
+      const whole = await new GameStore(db).finishedGames(userId, undefined, 27);
+      expect(whole.next).toBeNull();
+      expect(whole.games.map(game => game.startedAt)).toEqual(starts);
+
+      for (const before of ['nonsense', '2026-02-30T00:00:00.000000Z~paged-01', '2020-01-01T00:00:00Z~paged-01', '2020-01-01T00:00:00.000001Z~bad id']) {
+        expect((await call(app.url, `/api/profile?before=${encodeURIComponent(before)}`, { cookie })).status).toBe(400);
+      }
     });
 
     it('cleans up expired sessions and accounts that never chose a username', async () => {

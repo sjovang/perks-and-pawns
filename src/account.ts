@@ -1,7 +1,16 @@
 import { isValidUsername, USERNAME_RULES } from './username';
 
-type Provider = { id: string; name: string };
-type Session = { providers: Provider[]; user: { username: string | null } | null };
+export type Provider = { id: string; name: string };
+export type Session = { providers: Provider[]; user: { username: string | null } | null };
+
+export type AccountOptions = {
+  /** The open game, so sign-in can return the player to it. */
+  currentGame: () => string | null;
+  /** Sign-in started on the profile page returns there. */
+  onProfilePage: boolean;
+  /** Called once the session is known and after every change to it. */
+  onSession?: (session: Session) => void;
+};
 
 const signInNotices: Record<string, string> = {
   cancelled: 'Sign-in was cancelled.',
@@ -29,10 +38,22 @@ async function call(path: string, method = 'GET', body?: unknown): Promise<{ sta
   }
 }
 
-/** Sign-in, first-time username dialog and profile controls. `currentGame` lets sign-in return players to their game. */
-export function initAccount(currentGame: () => string | null): void {
+/** A sign-in link whose return query (for example `?game=…`) is read when the player follows it. */
+export function signInLink(provider: Provider, returnQuery: () => string, className = 'text-button room-link'): HTMLAnchorElement {
+  const link = document.createElement('a');
+  link.className = className;
+  link.textContent = `Sign in with ${provider.name}`;
+  const target = () => `/api/auth/${encodeURIComponent(provider.id)}/login${returnQuery()}`;
+  link.href = target();
+  link.addEventListener('click', () => { link.href = target(); });
+  return link;
+}
+
+/** Sign-in, first-time username dialog, profile link and the profile page's account controls. */
+export function initAccount({ currentGame, onProfilePage, onSession }: AccountOptions): { refresh: () => Promise<void> } {
   const signInLinks = query<HTMLElement>('#sign-in-links');
-  const profileButton = query<HTMLButtonElement>('#profile-button');
+  const profileLink = query<HTMLAnchorElement>('#profile-link');
+  const chooseUsername = query<HTMLButtonElement>('#choose-username');
   const notice = query<HTMLElement>('#auth-notice');
   const usernameDialog = query<HTMLDialogElement>('#username-dialog');
   const usernameForm = query<HTMLFormElement>('#username-form');
@@ -40,8 +61,6 @@ export function initAccount(currentGame: () => string | null): void {
   const usernameStatus = query<HTMLElement>('#username-status');
   const usernameSubmit = query<HTMLButtonElement>('#username-submit');
   const usernameSignOut = query<HTMLButtonElement>('#username-sign-out');
-  const profileDialog = query<HTMLDialogElement>('#profile-dialog');
-  const profileName = query<HTMLElement>('#profile-username');
   const profileStatus = query<HTMLElement>('#profile-status');
   const profileMain = query<HTMLElement>('#profile-main');
   const deleteConfirm = query<HTMLElement>('#profile-delete-confirm');
@@ -54,6 +73,12 @@ export function initAccount(currentGame: () => string | null): void {
   let loaded = false;
   let prompted = false;
   let noticeTimer: number | undefined;
+  const returnQuery = () => {
+    if (onProfilePage) return '?to=profile';
+    const game = currentGame();
+    return game ? `?game=${encodeURIComponent(game)}` : '';
+  };
+  if (onProfilePage) profileLink.setAttribute('aria-current', 'page');
 
   function say(message: string) {
     notice.textContent = message;
@@ -63,28 +88,23 @@ export function initAccount(currentGame: () => string | null): void {
 
   function render() {
     const { providers, user } = session;
-    signInLinks.replaceChildren(...(user ? [] : providers.map(provider => {
-      const link = document.createElement('a');
-      link.className = 'text-button room-link';
-      link.textContent = `Sign in with ${provider.name}`;
-      const target = () => {
-        const game = currentGame();
-        return `/api/auth/${encodeURIComponent(provider.id)}/login${game ? `?game=${encodeURIComponent(game)}` : ''}`;
-      };
-      link.href = target();
-      link.addEventListener('click', () => { link.href = target(); });
-      return link;
-    })));
-    profileButton.hidden = !user;
-    if (user) {
-      profileButton.textContent = user.username ?? 'Choose username';
-      if (user.username) profileButton.setAttribute('aria-label', `Profile for ${user.username}`);
-      else profileButton.removeAttribute('aria-label');
+    signInLinks.replaceChildren(...(user ? [] : providers.map(provider => signInLink(provider, returnQuery))));
+    profileLink.hidden = !user?.username;
+    chooseUsername.hidden = !user || user.username !== null;
+    if (user?.username) {
+      profileLink.textContent = user.username;
+      profileLink.setAttribute('aria-label', `Profile for ${user.username}`);
+    }
+    if (!user) {
+      profileStatus.textContent = '';
+      deleteConfirm.hidden = true;
+      profileMain.hidden = false;
     }
     if (user && user.username === null && !prompted) {
       prompted = true;
       openUsername();
     }
+    if (loaded) onSession?.(session);
   }
 
   async function refresh() {
@@ -104,14 +124,6 @@ export function initAccount(currentGame: () => string | null): void {
     usernameInput.focus();
   }
 
-  function openProfile() {
-    profileName.textContent = session.user?.username ?? '';
-    profileStatus.textContent = '';
-    profileMain.hidden = false;
-    deleteConfirm.hidden = true;
-    profileDialog.showModal();
-  }
-
   async function signOut(status: HTMLElement, buttons: HTMLButtonElement[]) {
     status.textContent = 'Signing out…';
     for (const button of buttons) button.disabled = true;
@@ -122,16 +134,14 @@ export function initAccount(currentGame: () => string | null): void {
       return;
     }
     usernameDialog.close();
-    profileDialog.close();
     session = { ...session, user: null };
     render();
     say('You’re signed out.');
   }
 
-  profileButton.addEventListener('click', () => (session.user?.username ? openProfile() : openUsername()));
+  chooseUsername.addEventListener('click', () => openUsername());
   // Choosing a username is part of first sign-in, so Escape does not dismiss the dialog; Sign out is the other way out.
   usernameDialog.addEventListener('cancel', event => event.preventDefault());
-  profileDialog.addEventListener('click', event => { if (event.target === profileDialog) profileDialog.close(); });
   usernameSignOut.addEventListener('click', () => void signOut(usernameStatus, [usernameSignOut, usernameSubmit]));
   profileSignOut.addEventListener('click', () => void signOut(profileStatus, [profileSignOut, profileDelete]));
 
@@ -155,7 +165,7 @@ export function initAccount(currentGame: () => string | null): void {
         session = { ...session, user: { username } };
         render();
         say(`Welcome, ${username}. Your profile is ready.`);
-        profileButton.focus();
+        profileLink.focus();
       } else if (status === 409) fail('That username is taken. Try another.');
       else if (status === 422) fail('That username isn’t available. Try a different one.');
       else if (status === 400) fail(USERNAME_RULES);
@@ -175,6 +185,7 @@ export function initAccount(currentGame: () => string | null): void {
     deleteCancel.focus();
   });
   deleteCancel.addEventListener('click', () => {
+    profileStatus.textContent = '';
     deleteConfirm.hidden = true;
     profileMain.hidden = false;
     profileDelete.focus();
@@ -189,7 +200,6 @@ export function initAccount(currentGame: () => string | null): void {
         profileStatus.textContent = 'Couldn’t delete your account. Check your connection and try again.';
         return;
       }
-      profileDialog.close();
       session = { ...session, user: null };
       render();
       say(status === 200 ? 'Your account was deleted.' : 'Your sign-in had already expired.');
@@ -204,4 +214,5 @@ export function initAccount(currentGame: () => string | null): void {
     say(signInNotices[signin] ?? signInNotices.failed);
   }
   void refresh();
+  return { refresh };
 }
