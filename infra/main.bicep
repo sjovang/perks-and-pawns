@@ -1,4 +1,4 @@
-// Beta environment: Azure Container Apps + Azure Database for PostgreSQL Flexible Server (private access) in one resource group.
+// Azure Container Apps + Azure Database for PostgreSQL Flexible Server (private access) in one resource group.
 // Deploy twice on first setup: deployWorkloads=false creates the foundation (including the registry), then push an image and deploy with deployWorkloads=true.
 targetScope = 'resourceGroup'
 
@@ -6,6 +6,15 @@ targetScope = 'resourceGroup'
 @minLength(3)
 @maxLength(20)
 param appName string = 'perks-and-pawns'
+
+@allowed(['beta', 'production'])
+param environmentName string = 'beta'
+
+@description('Optional custom hostname; requires a certificate in the Container Apps environment and validated DNS.')
+param customDomain string = ''
+
+@description('Resource ID of the certificate for customDomain.')
+param customDomainCertificateId string = ''
 
 param location string = 'northeurope'
 
@@ -47,7 +56,7 @@ var suffix = uniqueString(resourceGroup().id)
 var compact = replace(appName, '-', '')
 var databaseName = 'game'
 var webImage = empty(appImage) ? image : appImage
-var tags = { app: appName, environment: 'beta' }
+var tags = { app: appName, environment: environmentName }
 var roles = {
   acrPull: '7f951dda-4ed3-4680-a7ca-43fe172d538d'
   keyVaultSecretsUser: '4633458b-17de-408a-b874-0445c86b69e6'
@@ -237,6 +246,13 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployWorkloads && d
         targetPort: 3000
         transport: 'auto'
         allowInsecure: false
+        customDomains: empty(customDomain) ? [] : [
+          {
+            name: customDomain
+            bindingType: 'SniEnabled'
+            certificateId: customDomainCertificateId
+          }
+        ]
         traffic: [{ latestRevision: true, weight: 100 }]
       }
       registries: registries

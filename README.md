@@ -15,7 +15,7 @@ With no database configured, `npm run dev` starts or reuses a PostgreSQL 16 cont
 
 To use your own PostgreSQL 16+ server instead (including on platforms without Apple's CLI), set `DATABASE_URL` or the standard `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` and `PGDATABASE` variables before running `npm run dev`. For a local server without TLS, also set `DATABASE_SSL=disable`. Use a development database: `npm run dev` applies migrations at startup.
 
-Open the printed URL, create a game, and copy the private invite link from the setup screen. The host is randomly assigned White or Black; the invited player gets the other color. The host can save settings before the guest joins. The board opens for both players after the guest joins and both bans are confirmed. Both players need access to the same running server: `localhost` links work only on the host computer. See [docs/deployment.md](docs/deployment.md) for the Azure beta.
+Open the printed URL, create a game, and copy the private invite link from the setup screen. The host is randomly assigned White or Black; the invited player gets the other color. The host can save settings before the guest joins. The board opens for both players after the guest joins and both bans are confirmed. Both players need access to the same running server: `localhost` links work only on the host computer. See [docs/deployment.md](docs/deployment.md) for Azure deployment.
 
 ### Games, links and retention
 
