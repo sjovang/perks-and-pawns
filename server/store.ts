@@ -23,7 +23,7 @@ const newToken = () => randomBytes(24).toString('base64url');
 const digest = (token: string) => createHash('sha256').update(token).digest();
 type EventRow = { type: string; side?: Side | null } & Record<string, unknown>;
 
-export type MoveLogEntry = { side: Side; from: string | null; to: string | null };
+export type MoveLogEntry = { side: Side; from: string | null; to: string | null; captureSquare?: string; capturedType?: NonNullable<MoveEvent['capture']>['type'] };
 export type PowerLogEntry = { side: Side; power: PowerId; afterMove: number };
 export type PlayerView = MatchView & { host: boolean; joined: boolean; online: boolean; moves: MoveLogEntry[]; powerUses: PowerLogEntry[] };
 export type ConfirmedMove = Pick<MoveEvent, 'from' | 'to' | 'castled'> & { boardSize: number };
@@ -46,6 +46,9 @@ function gameLog(events: HistoryEvent[], side: Side) {
       side: event.side,
       from: own || event.opponentVisibility?.from ? squareName(boardSize, ...event.from) : null,
       to: own || event.opponentVisibility?.to ? squareName(boardSize, ...event.to) : null,
+      // Capture feedback describes the piece taken or lost, never the hidden attacker.
+      ...(event.capture && (own || event.capture.side === side)
+        ? { captureSquare: squareName(boardSize, ...event.capture.square), capturedType: event.capture.type } : {}),
     });
   }
   return { moves, powerUses };

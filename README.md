@@ -43,6 +43,10 @@ Move dots show possible attempts based only on visible information; hidden piece
 
 ## Match controls
 
+Capture shockwaves and sparks scale with the piece taken: pawn (1), knight or bishop (3), rook (5), and queen (9). Reduced-motion settings replace the burst with a brief square highlight.
+
+**Game sound** toggles short cues for moves, captures, and match results. The setting is saved in the current browser. Sound starts only after interacting with the page.
+
 During a match, **Concede** ends the game in your opponent's favor. You can **Offer draw** on your turn before moving. Your opponent must accept or decline before making their move; declining clears the offer and play continues. If an opponent disconnects, copy the game link from the player area and ask them to reopen it in the browser they joined from.
 
 ## Power-ups
