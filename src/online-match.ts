@@ -33,6 +33,7 @@ export type MatchSnapshot = {
   drawOffer?: Side | null;
   counts: Record<Side, number>; rewarded: Record<Side, number>;
   notice: string; noticeSide: Side | null; lastMove: Square[]; result: MatchResult | null;
+  captureGlimpse?: Square | null;
 };
 export type MatchAction =
   | { type: 'setup'; interval: number; fogOfWar?: boolean; variant?: Variant }
@@ -60,6 +61,7 @@ export class Match {
   notice = '';
   noticeSide: Side | null = null;
   lastMove: Square[] = [];
+  private captureGlimpse: Square | null = null;
   result: MatchResult | null = null;
   private drawOffer: Side | null = null;
   private usedPowers: PowerId[] = [];
@@ -81,7 +83,7 @@ export class Match {
       drawOffer: copy.drawOffer && canOfferDraw(copy.counts[copy.drawOffer], copy.rewarded[copy.drawOffer], copy.interval)
         ? copy.drawOffer : null,
       counts: copy.counts, rewarded: copy.rewarded, notice: copy.notice, noticeSide: copy.noticeSide,
-      lastMove: copy.lastMove, result: copy.result,
+      lastMove: copy.lastMove, result: copy.result, captureGlimpse: copy.captureGlimpse ?? null,
     });
     match.history = copy.history ?? recoverHistory(copy, events);
     if (!copy.history && (match.phase === 'choice' || match.phase === 'playing') && !powerAlreadyPlayed(copy)) {
@@ -104,7 +106,7 @@ export class Match {
       history: this.history, resets: this.resets, seenResets: this.seenResets,
       drawOffer: this.drawOffer,
       counts: this.counts, rewarded: this.rewarded, notice: this.notice, noticeSide: this.noticeSide,
-      lastMove: this.lastMove, result: this.result,
+      lastMove: this.lastMove, result: this.result, captureGlimpse: this.captureGlimpse,
     });
   }
 
@@ -209,6 +211,10 @@ export class Match {
       this.notice = result.message;
       this.noticeSide = side;
       this.lastMove = [];
+      if (action.id === 'expand' && this.captureGlimpse) {
+        const [row, col] = this.captureGlimpse;
+        this.captureGlimpse = [row + 1, col + 1];
+      }
       this.offered = [];
       this.phase = 'playing';
       this.events.push({ type: 'power', side, power: action.id, ...(action.target === undefined ? {} : { target: String(action.target) }), message: result.message });
@@ -219,12 +225,14 @@ export class Match {
       const [fromRow, fromCol] = action.from;
       const sawOrigin = !this.fogOfWar || (!this.board[fromRow]?.[fromCol]?.concealed && visibleSquares(this.board, opponent).has(action.from.join(',')));
       const { move: result, destination } = playMove(this, this.history, action, this.fogOfWar ? this.reveal : undefined);
+      const sawDestination = !this.fogOfWar || visibleSquares(this.board, opponent).has(result.to.join(','));
+      this.captureGlimpse = result.capture && !sawDestination ? result.to : null;
       this.events.push({
         type: 'move', side, from: [...action.from], requested: [...action.to], to: [...result.to], piece: result.piece.type, promoted: !!action.promotion,
         ...(action.promotion ? { promotion: action.promotion } : {}),
         ...(result.rook ? { castled: true } : {}),
         capture: result.capture ? { side: result.capture.piece.side, type: result.capture.piece.type, square: [...result.capture.square] } : null,
-        opponentVisibility: { from: sawOrigin, to: !this.fogOfWar || visibleSquares(this.board, opponent).has(result.to.join(',')) },
+        opponentVisibility: { from: sawOrigin, to: sawDestination },
       });
       this.lastMove = [action.from, result.to];
       this.notice = destination[0] !== action.to[0] || destination[1] !== action.to[1] ? `Move stopped at ${squareName(this.board.length, ...destination)}.` : '';
@@ -248,9 +256,13 @@ export class Match {
     const extra = this.turn === side ? this.reveal : new Set<string>();
     const visible = this.fogOfWar ? visibleSquares(this.board, side, extra)
       : new Set(this.board.flatMap((rank, r) => rank.map((_, c) => `${r},${c}`)));
+    const captureGlimpse = this.fogOfWar && this.turn === side && this.captureGlimpse && !visible.has(this.captureGlimpse.join(','))
+      ? this.captureGlimpse.join(',') : null;
     const board: Board = this.board.map((rank, r) => rank.map((piece, c) => {
       if (piece?.side === side) return piece;
-      if (!piece || (this.fogOfWar && (!visible.has(`${r},${c}`) || (piece.concealed && !extra.has(`${r},${c}`))))) return null;
+      const key = `${r},${c}`;
+      if (!piece || (this.fogOfWar && !visible.has(key) && key !== captureGlimpse) ||
+          (this.fogOfWar && piece.concealed && !extra.has(key))) return null;
       return { side: piece.side, type: piece.type };
     }));
     const options: Record<string, Square[]> = {};
@@ -276,7 +288,7 @@ export class Match {
       pendingResets: this.resets - this.seenResets[side],
       banned: this.banned, draft: this.draft,
       offered: this.turn === side && this.phase === 'choice' ? this.offered : [],
-      visible: [...visible],
+      visible: [...visible], captureGlimpse,
       threatened: this.fogOfWar ? [...hiddenThreats(this.board, side, extra)] : [],
       attacking: this.fogOfWar ? [...hiddenAttacks(this.board, side, extra)] : [],
       attackTargets: this.fogOfWar ? [...hiddenAttackTargets(this.board, side, extra)] : [],

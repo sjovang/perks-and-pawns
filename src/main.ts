@@ -30,6 +30,7 @@ const precisionButton = element<HTMLButtonElement>('#board-precision');
 const precisionHint = element<HTMLParagraphElement>('#board-precision-hint');
 const moveLayer = element<HTMLDivElement>('#board-move-layer');
 const moveFeedback = element<HTMLParagraphElement>('#board-move-feedback');
+const captureGlimpseTip = element<HTMLDivElement>('#capture-glimpse-tip');
 const gameSound = new GameSound();
 for (const event of ['click', 'keydown']) {
   document.addEventListener(event, event => {
@@ -167,6 +168,7 @@ function sprite(piece: Piece): string {
 }
 
 function clearInteraction() {
+  captureGlimpseTip.hidePopover();
   cancelDrag();
   cancelLanding?.();
   moveLayer.replaceChildren();
@@ -627,7 +629,8 @@ function render() {
       const square = document.createElement('button');
       const piece = board[r][c];
       const hidden = !visible.has(`${r},${c}`);
-      const hiddenPiece = hidden && piece?.side !== remote.side;
+      const glimpsed = remote.captureGlimpse === `${r},${c}`;
+      const hiddenPiece = hidden && !glimpsed && piece?.side !== remote.side;
       const underThreat = threatened.has(`${r},${c}`);
       const threatensHidden = attacking.has(`${r},${c}`);
       const isAttackTarget = attackTargets.has(`${r},${c}`);
@@ -645,9 +648,11 @@ function render() {
         square.style.setProperty('--fog-y', `${displayRow / (size - 1) * 100}%`);
       }
       square.className = `square ${(r + c) % 2 ? 'square-dark' : 'square-light'}${hidden ? ' fogged' : ''}${underThreat ? ' threatened' : ''}${threatensHidden ? ' threatening' : ''}${checkedKing ? ' in-check' : ''}${isSelected ? ' selected' : ''}${canDrag ? ' can-drag' : ''}${isMove ? ' available' : ''}${lastMove.some(([mr, mc]) => mr === r && mc === c) && !hidden ? ' last-move' : ''}`;
+      square.classList.toggle('capture-glimpse', glimpsed);
       square.setAttribute('role', 'gridcell');
       square.setAttribute('aria-selected', String(isSelected));
       square.setAttribute('aria-disabled', String(phase === 'target' ? !isPowerTarget : !canDrag && !isMove));
+      if (glimpsed && piece) bindCaptureGlimpseTip(square);
       const occupant = piece && !hiddenPiece ? `${piece.side} ${piece.type}` : hidden ? 'covered by fog' : isAttackTarget ? 'unseen threatened piece' : 'empty';
       square.setAttribute('aria-label', `${squareName(size, r, c)}, ${occupant}${isMove ? `, possible move${hiddenPiece ? ', outcome unknown in fog' : piece?.side === remote.side ? ', castle with this rook' : ''}` : ''}${isPowerTarget ? ', power target' : ''}${underThreat ? ', under threat from an unseen opponent' : ''}${threatensHidden ? ', threatening an unseen piece' : ''}${isAttackTarget && hidden ? ', contains an unseen threatened piece' : ''}${checkedKing ? ', in check' : ''}`);
       if (piece && !hiddenPiece) square.innerHTML = sprite(piece);
@@ -662,6 +667,7 @@ function render() {
     }
     rows.append(row);
   }
+  captureGlimpseTip.hidePopover();
   boardElement.replaceChildren(rows);
   const precisionWasFocused = document.activeElement === precisionButton;
   updatePrecision();
@@ -669,6 +675,56 @@ function render() {
   updateMoveFeedback();
   renderRoomStatus(remote);
 }
+
+function positionCaptureGlimpseTip(square: HTMLElement) {
+  const { left, right, top, bottom } = square.getBoundingClientRect();
+  const clip = boardViewport.getBoundingClientRect();
+  const { clientWidth, clientHeight } = document.documentElement;
+  if (right <= Math.max(0, clip.left) || left >= Math.min(clientWidth, clip.right) || bottom <= 0 || top >= clientHeight) {
+    captureGlimpseTip.hidePopover();
+    return;
+  }
+  const { width, height } = captureGlimpseTip.getBoundingClientRect();
+  const above = top - height;
+  captureGlimpseTip.style.left = `${Math.max(8, Math.min((left + right - width) / 2, clientWidth - width - 8))}px`;
+  captureGlimpseTip.style.top = `${above >= 8 ? above : Math.max(8, Math.min(bottom, clientHeight - height - 8))}px`;
+}
+
+function showCaptureGlimpseTip(square: HTMLButtonElement) {
+  if (!captureGlimpseTip.matches(':popover-open')) captureGlimpseTip.showPopover();
+  positionCaptureGlimpseTip(square);
+}
+
+function bindCaptureGlimpseTip(square: HTMLButtonElement) {
+  square.setAttribute('aria-describedby', captureGlimpseTip.id);
+  const show = () => showCaptureGlimpseTip(square);
+  square.addEventListener('pointerenter', event => { if (event.pointerType !== 'touch') show(); });
+  square.addEventListener('click', event => { if (event.pointerType === 'touch') show(); });
+  square.addEventListener('pointerleave', event => {
+    if (square.matches(':focus-visible') || (event.relatedTarget instanceof Node && captureGlimpseTip.contains(event.relatedTarget))) return;
+    captureGlimpseTip.hidePopover();
+  });
+  square.addEventListener('blur', () => {
+    if (!square.matches(':hover') && !captureGlimpseTip.matches(':hover')) captureGlimpseTip.hidePopover();
+  });
+}
+
+function captureGlimpseSquare() {
+  return boardElement.querySelector<HTMLButtonElement>('.capture-glimpse[aria-describedby]');
+}
+
+captureGlimpseTip.addEventListener('pointerleave', event => {
+  const square = captureGlimpseSquare();
+  if (square?.matches(':focus-visible') || (event.relatedTarget instanceof Node && square?.contains(event.relatedTarget))) return;
+  captureGlimpseTip.hidePopover();
+});
+function syncCaptureGlimpseTip() {
+  if (!captureGlimpseTip.matches(':popover-open')) return;
+  const square = captureGlimpseSquare();
+  if (square) positionCaptureGlimpseTip(square);
+}
+window.addEventListener('scroll', syncCaptureGlimpseTip, { capture: true, passive: true });
+window.addEventListener('resize', syncCaptureGlimpseTip);
 
 function renderPieceBadges(cell: HTMLButtonElement, badges: ReturnType<typeof pieceBadges>, r: number, c: number) {
   if (!badges.length) return;
@@ -949,6 +1005,7 @@ boardElement.addEventListener('focusin', event => {
   boardFocus = square;
   cell.tabIndex = 0;
   revealBoardFocus(cell);
+  if (cell.getAttribute('aria-describedby') === captureGlimpseTip.id) showCaptureGlimpseTip(cell);
   highlightPowerArea(cell);
 });
 function activateSquare(square: Square, keyboard = false) {
