@@ -3,7 +3,7 @@ targetScope = 'subscription'
 @description('Resource group containing the beta resources.')
 param resourceGroupName string
 
-param location string = 'swedencentral'
+param location string = 'northeurope'
 param appName string = 'perks-and-pawns'
 param deployWorkloads bool = true
 param deployApp bool = true

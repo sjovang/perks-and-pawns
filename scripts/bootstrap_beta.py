@@ -306,8 +306,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--subscription", help="Azure subscription ID (default: active Azure CLI subscription)")
     parser.add_argument("--repo", help="GitHub owner/repository (default: origin Git remote)")
-    parser.add_argument("--resource-group", default="rg-perks-and-pawns-beta",
-                        help="Resource group name (default: rg-perks-and-pawns-beta)")
+    parser.add_argument("--resource-group", default="rg-perks-and-pawns-beta-neu",
+                        help="Resource group name (default: rg-perks-and-pawns-beta-neu)")
     parser.add_argument("--app-registration-name", default="perks-and-pawns-beta-github",
                         help="Entra app name (default: perks-and-pawns-beta-github)")
     parser.add_argument("--client-id", help="Reuse a verified existing Entra application")
