@@ -298,6 +298,33 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(await view(white.token)).toMatchObject({ powerUses, moves: [{ side: 'white', from: 'e2', to: 'e4' }] });
   });
 
+  it.each([true, false])('requires a draw response (accept: %s) before the recipient can move', async accept => {
+    const server = await startInstance();
+    const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
+    const act = (token: string, body: unknown) => call(server.url, `${room}/action`, { method: 'POST', token, body });
+    const view = async (token: string) => (await call(server.url, room, { token })).body;
+    const move = { type: 'move', from: [1, 4], to: [3, 4] };
+    await db.query(`UPDATE games SET snapshot = snapshot || '{"phase":"playing"}'::jsonb WHERE id = $1`, [host.id]);
+    expect((await act(white.token, { type: 'offer-draw' })).status).toBe(200);
+    expect((await act(white.token, { type: 'respond-draw', accept: true })).status).toBe(400);
+    expect((await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] })).status).toBe(200);
+    expect(await view(black.token)).toMatchObject({ turn: 'black', drawOffer: 'white', options: {} });
+    expect((await act(black.token, move)).status).toBe(400);
+    expect((await act(black.token, { type: 'respond-draw', accept })).status).toBe(200);
+    expect((await act(black.token, { type: 'respond-draw', accept })).status).toBe(400);
+    if (accept) {
+      expect(await view(white.token)).toMatchObject({ phase: 'over', drawOffer: null, result: { winner: null, reason: 'agreement' } });
+      expect((await act(black.token, move)).status).toBe(400);
+    } else {
+      expect((await act(black.token, move)).status).toBe(200);
+      expect((await act(black.token, { type: 'concede' })).status).toBe(200);
+      expect(await view(white.token)).toMatchObject({ phase: 'over', drawOffer: null, result: { winner: 'white', reason: 'concession' } });
+    }
+  });
+
   it('serializes racing joins and moves, and rejected actions change nothing', async () => {
     const server = await startInstance();
     const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;

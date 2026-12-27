@@ -26,6 +26,10 @@ const moveLayer = element<HTMLDivElement>('#board-move-layer');
 const moveFeedback = element<HTMLParagraphElement>('#board-move-feedback');
 const precisionSquareWidth = 48;
 const dialog = element<HTMLDialogElement>('#info-dialog');
+const drawDialog = element<HTMLDialogElement>('#draw-dialog');
+const concedeDialog = element<HTMLDialogElement>('#concede-dialog');
+const reconnectLink = element<HTMLInputElement>('#reconnect-link');
+const offerDrawButton = element<HTMLButtonElement>('#offer-draw');
 const feedbackDialog = element<HTMLDialogElement>('#feedback-dialog');
 const feedbackForm = element<HTMLFormElement>('#feedback-form');
 const feedbackMessage = element<HTMLTextAreaElement>('#feedback-message');
@@ -304,7 +308,7 @@ function syncPowerPhase(next: PlayerView) {
   return !!powerStage;
 }
 
-async function submitPowerAction(action: Exclude<MatchAction, { type: 'move' }>) {
+async function submitPowerAction(action: Extract<MatchAction, { type: 'setup' | 'ban' | 'power' }>) {
   const stage = powerStage;
   if (!stage || stage.pending || sending || !roomId) return;
   stage.pending = true;
@@ -425,7 +429,9 @@ function roomStatus(view: PlayerView): [heading: string, detail: string] {
   if (view.phase === 'over') {
     const result = view.result;
     if (!result) return ['Game over', ''];
-    return [result.winner ? `${sideName(result.winner)} wins` : 'Draw', result.reason === 'checkmate' ? 'By checkmate.' : 'By stalemate.'];
+    return [result.winner ? `${sideName(result.winner)} wins` : 'Draw', {
+      checkmate: 'By checkmate.', stalemate: 'By stalemate.', concession: 'By concession.', agreement: 'By agreement.',
+    }[result.reason]];
   }
   if (view.phase === 'choice') return ownTurn
     ? [phase === 'target' ? 'Pick a target for your perk' : 'Choose a perk', view.checked ? 'Your king is in check. Perks come before your move.' : 'Use it before your regular move.']
@@ -446,6 +452,11 @@ function renderRoomStatus(view: PlayerView) {
   setText(perk, moves === null ? '' : moves > 0 ? `Your next perk · ${moves} ${moves === 1 ? 'move' : 'moves'} left`
     : view.phase === 'choice' && view.side === view.turn ? 'Your perk is ready' : 'Your perk is due next turn');
   setText(element('#power-summary'), `Each player bans one card. A perk is due every ${view.interval} completed moves per player.`);
+  const activeMatch = view.joined && view.phase !== 'over';
+  element<HTMLElement>('#reconnect').hidden = !activeMatch || view.online;
+  element<HTMLElement>('#match-actions').hidden = !activeMatch;
+  offerDrawButton.disabled = view.side !== view.turn || view.phase !== 'playing' || view.drawOffer != null;
+  setText(element('#draw-pending'), view.drawOffer === view.side ? 'Draw offered. Waiting for your opponent.' : '');
 
   for (const side of ['white', 'black'] as const) {
     const own = side === view.side;
@@ -1009,6 +1020,8 @@ function showError(error: unknown) {
     requestGeneration++;
     stopPolling();
     clearInteraction();
+    if (drawDialog.open) drawDialog.close();
+    if (concedeDialog.open) concedeDialog.close();
     game.hidden = true;
     pregame.hidden = true;
   }
@@ -1145,6 +1158,14 @@ async function refresh(force = false) {
         : next.side === 'white' ? [board.length - 1, 0] : [0, board.length - 1];
       focusSquare(r, c);
     } else if (wasPregame && document.activeElement === document.body) statusHeading.focus();
+    if (next.phase === 'over' && concedeDialog.open) concedeDialog.close();
+    const mustRespond = next.phase !== 'over' && next.drawOffer != null && next.drawOffer !== next.side;
+    if (mustRespond && !drawDialog.open) {
+      setText(element('#draw-error'), '');
+      drawDialog.showModal();
+    } else if (!mustRespond && drawDialog.open) {
+      drawDialog.close();
+    }
   } catch (error) {
     if (generation === requestGeneration) showError(error);
   }
@@ -1175,6 +1196,7 @@ async function start() {
     const invite = new URL(location.pathname, location.href);
     invite.searchParams.set('game', roomId);
     inviteLink.value = invite.href;
+    reconnectLink.value = invite.href;
     setText(connectionStatus, 'Opening the game…');
     await refresh();
     if (remote && remote.phase !== 'over' && (!game.hidden || !pregame.hidden) && polling === undefined) polling = window.setInterval(() => { void refresh(); }, 1500);
@@ -1221,14 +1243,36 @@ retryButton.addEventListener('click', async () => {
     retryButton.disabled = false;
   }
 });
-element<HTMLButtonElement>('#copy-invite').addEventListener('click', async () => {
+async function copyInvite(link: HTMLInputElement, feedback: HTMLElement) {
   try {
-    await navigator.clipboard.writeText(inviteLink.value);
-    setText(inviteFeedback, 'Invite link copied.');
+    await navigator.clipboard.writeText(link.value);
+    setText(feedback, 'Link copied.');
   } catch {
-    inviteLink.select();
-    setText(inviteFeedback, 'The link is selected. Copy it from the field.');
+    link.select();
+    setText(feedback, 'The link is selected. Copy it from the field.');
   }
+}
+element('#copy-invite').addEventListener('click', () => void copyInvite(inviteLink, inviteFeedback));
+element('#copy-reconnect').addEventListener('click', () => void copyInvite(reconnectLink, element('#reconnect-feedback')));
+offerDrawButton.addEventListener('click', () => void sendAction({ type: 'offer-draw' }));
+drawDialog.addEventListener('cancel', event => event.preventDefault());
+for (const accept of [false, true]) {
+  element(accept ? '#accept-draw' : '#decline-draw').addEventListener('click', () => {
+    setText(element('#draw-error'), '');
+    void sendAction({ type: 'respond-draw', accept }, () => {
+      setText(element('#draw-error'), 'Could not confirm your response. Try again.');
+    });
+  });
+}
+element('#concede').addEventListener('click', () => {
+  setText(element('#concede-error'), '');
+  concedeDialog.showModal();
+});
+element('#confirm-concede').addEventListener('click', () => {
+  setText(element('#concede-error'), '');
+  void sendAction({ type: 'concede' }, () => {
+    setText(element('#concede-error'), 'Could not confirm the concession. Try again.');
+  });
 });
 clearInteraction();
 void start();

@@ -2,7 +2,7 @@ import { applyResolvedMove, type Piece, hiddenAttacks, hiddenAttackTargets, hidd
 import { applyPower, boardTargets, finishTurn, hasLegalMove, isPowerDue, powerOfferPool, powers, sample, squareName, type CapturedPawn, type PowerId, type PowerState } from './powerups';
 
 type Phase = 'setup' | 'ban' | 'choice' | 'playing' | 'over';
-export type MatchResult = { winner: Side | null; reason: 'checkmate' | 'stalemate' };
+export type MatchResult = { winner: Side | null; reason: 'checkmate' | 'stalemate' | 'concession' | 'agreement' };
 export type MoveEvent = {
   type: 'move'; side: Side; from: Square; requested: Square; to: Square;
   capture: { side: Side; type: Piece['type']; square: Square } | null; promoted: boolean;
@@ -13,6 +13,8 @@ export type MatchEvent =
   | { type: 'ban'; side: Side; power: PowerId }
   | { type: 'offer'; side: Side; powers: PowerId[] }
   | { type: 'power'; side: Side; power: PowerId; target?: string; message: string }
+  | { type: 'draw-offer'; side: Side }
+  | { type: 'draw-response'; side: Side; accept: boolean }
   | MoveEvent
   | { type: 'finished'; winner: Side | null; reason: MatchResult['reason'] };
 export const SNAPSHOT_VERSION = 1;
@@ -21,6 +23,7 @@ export type MatchSnapshot = {
   board: Board; turn: Side; phase: Phase; interval: number; captured: CapturedPawn[]; reveal: string[];
   banned: PowerId[]; draft: PowerId[]; offered: PowerId[];
   usedPowers?: PowerId[];
+  drawOffer?: Side | null;
   counts: Record<Side, number>; rewarded: Record<Side, number>;
   notice: string; noticeSide: Side | null; lastMove: Square[]; result: MatchResult | null;
 };
@@ -28,7 +31,10 @@ export type MatchAction =
   | { type: 'setup'; interval: number }
   | { type: 'ban'; id: PowerId }
   | { type: 'power'; id: PowerId; target?: string }
-  | { type: 'move'; from: Square; to: Square };
+  | { type: 'move'; from: Square; to: Square }
+  | { type: 'concede' }
+  | { type: 'offer-draw' }
+  | { type: 'respond-draw'; accept: boolean };
 
 export class Match {
   board = initialBoard();
@@ -46,6 +52,7 @@ export class Match {
   noticeSide: Side | null = null;
   lastMove: Square[] = [];
   result: MatchResult | null = null;
+  private drawOffer: Side | null = null;
   private usedPowers: PowerId[] = [];
   private events: MatchEvent[] = [];
 
@@ -57,6 +64,7 @@ export class Match {
       board: copy.board, turn: copy.turn, phase: copy.phase, interval: copy.interval, captured: copy.captured,
       reveal: new Set(copy.reveal), banned: copy.banned, draft: copy.draft, offered: copy.offered,
       usedPowers: copy.usedPowers ?? [...new Set(powerHistory)],
+      drawOffer: copy.drawOffer ?? null,
       counts: copy.counts, rewarded: copy.rewarded, notice: copy.notice, noticeSide: copy.noticeSide,
       lastMove: copy.lastMove, result: copy.result,
     });
@@ -74,6 +82,7 @@ export class Match {
       version: SNAPSHOT_VERSION, board: this.board, turn: this.turn, phase: this.phase, interval: this.interval,
       captured: this.captured, reveal: [...this.reveal], banned: this.banned, draft: this.draft, offered: this.offered,
       usedPowers: this.usedPowers,
+      drawOffer: this.drawOffer,
       counts: this.counts, rewarded: this.rewarded, notice: this.notice, noticeSide: this.noticeSide,
       lastMove: this.lastMove, result: this.result,
     });
@@ -89,14 +98,20 @@ export class Match {
     return available;
   }
 
+  private finish(result: MatchResult) {
+    this.phase = 'over';
+    this.result = result;
+    this.drawOffer = null;
+    this.notice = '';
+    this.noticeSide = null;
+    this.events.push({ type: 'finished', ...result });
+  }
+
   private adjudicate() {
     if (!hasLegalMove(this.board, this.turn)) {
       const checkmate = inCheck(this.board, this.turn);
-      this.phase = 'over';
-      this.result = { winner: checkmate ? (this.turn === 'white' ? 'black' : 'white') : null, reason: checkmate ? 'checkmate' : 'stalemate' };
+      this.finish({ winner: checkmate ? (this.turn === 'white' ? 'black' : 'white') : null, reason: checkmate ? 'checkmate' : 'stalemate' });
       this.notice = checkmate ? `${this.turn === 'white' ? 'Black' : 'White'} wins by checkmate.` : 'Draw by stalemate.';
-      this.noticeSide = null;
-      this.events.push({ type: 'finished', ...this.result });
       return true;
     }
     return false;
@@ -132,7 +147,25 @@ export class Match {
       if (this.banned.length === 2) this.phase = 'playing';
       return;
     }
+    const active = this.phase === 'playing' || this.phase === 'choice';
+    if (action.type === 'concede' && active) {
+      this.finish({ winner: side === 'white' ? 'black' : 'white', reason: 'concession' });
+      return;
+    }
+    if (action.type === 'respond-draw') {
+      if (!active || !this.drawOffer || this.drawOffer === side) throw new Error('There is no draw offer for you.');
+      this.drawOffer = null;
+      this.events.push({ type: 'draw-response', side, accept: action.accept });
+      if (action.accept) this.finish({ winner: null, reason: 'agreement' });
+      return;
+    }
+    if (this.drawOffer && this.drawOffer !== side) throw new Error('Respond to the draw offer first.');
     if (side !== this.turn) throw new Error('It is not your turn.');
+    if (action.type === 'offer-draw' && this.phase === 'playing' && !this.drawOffer) {
+      this.drawOffer = side;
+      this.events.push({ type: 'draw-offer', side });
+      return;
+    }
     if (action.type === 'power' && this.phase === 'choice' && this.offered.includes(action.id)) {
       const result = applyPower(this.powerState(), side, action.id, action.target);
       this.usedPowers.push(action.id);
@@ -196,7 +229,8 @@ export class Match {
       return { side: piece.side, type: piece.type };
     }));
     const options: Record<string, Square[]> = {};
-    if (this.phase === 'playing' && this.turn === side) {
+    const mustRespond = this.drawOffer !== null && this.drawOffer !== side;
+    if (!mustRespond && this.phase === 'playing' && this.turn === side) {
       this.board.forEach((rank, r) => rank.forEach((piece, c) => {
         if (piece?.side === side && legalMoves(this.board, r, c).length) options[`${r},${c}`] = moveOptions(this.board, r, c, extra);
       }));
@@ -210,7 +244,7 @@ export class Match {
       : hasChoice || isPowerDue(count, this.interval, this.rewarded[side]) ? 0 : this.interval - count % this.interval;
     return {
       side, board, turn: this.turn, phase: this.phase, interval: this.interval,
-      movesUntilPerk, result: this.result,
+      movesUntilPerk, result: this.result, drawOffer: this.drawOffer,
       banned: this.banned, draft: this.draft,
       offered: this.turn === side && this.phase === 'choice' ? this.offered : [],
       visible: [...visible], threatened: [...hiddenThreats(this.board, side, extra)],
