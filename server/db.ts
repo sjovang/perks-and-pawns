@@ -115,8 +115,39 @@ export const migrations: { version: number; name: string; sql: string }[] = [
   },
   {
     version: 5,
+    name: 'ratings',
+    // New players start at 1500, as on lichess.org. rating_history keeps one row per player per rated game, so a
+    // player's rating can be charted over time; it is removed with the account.
+    sql: `
+      ALTER TABLE users
+        ADD COLUMN rating smallint NOT NULL DEFAULT 1500,
+        ADD COLUMN rating_peak smallint NOT NULL DEFAULT 1500,
+        ADD COLUMN rated_games integer NOT NULL DEFAULT 0;
+
+      ALTER TABLE game_seats ADD COLUMN user_id uuid REFERENCES users (id) ON DELETE SET NULL;
+      CREATE INDEX game_seats_user_idx ON game_seats (user_id) WHERE user_id IS NOT NULL;
+
+      CREATE TABLE rating_history (
+        game_id text NOT NULL REFERENCES games (id) ON DELETE CASCADE,
+        side text NOT NULL CHECK (side IN ('white', 'black')),
+        user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        rated_at timestamptz NOT NULL DEFAULT now(),
+        score numeric(2, 1) NOT NULL CHECK (score IN (0, 0.5, 1)),
+        opponent_rating smallint NOT NULL,
+        expected_score numeric(3, 2) NOT NULL,
+        k_factor smallint NOT NULL,
+        rating_before smallint NOT NULL,
+        rating_after smallint NOT NULL,
+        PRIMARY KEY (game_id, side)
+      );
+      CREATE INDEX rating_history_user_idx ON rating_history (user_id, rated_at);
+    `,
+  },
+  {
+    version: 6,
     name: 'game-players',
-    // Links a seat to the account that created or joined it. Unlike seat credentials, links outlive seat cleanup; deleting either side removes the link.
+    // Mirrors each seat's signed-in owner (game_seats.user_id) for profiles. Unlike seat credentials, links outlive seat
+    // cleanup; deleting either side removes the link. Existing links come from rated games and current seats.
     sql: `
       CREATE TABLE game_players (
         game_id text NOT NULL REFERENCES games (id) ON DELETE CASCADE,
@@ -125,12 +156,17 @@ export const migrations: { version: number; name: string; sql: string }[] = [
         PRIMARY KEY (game_id, side),
         UNIQUE (user_id, game_id)
       );
+      INSERT INTO game_players (game_id, side, user_id)
+      SELECT game_id, side, user_id FROM rating_history
+      UNION
+      SELECT game_id, side, user_id FROM game_seats WHERE user_id IS NOT NULL
+      ON CONFLICT DO NOTHING;
     `,
   },
 ];
 
 export const latestSchemaVersion = Math.max(...migrations.map(migration => migration.version));
-const appTables = ['games', 'game_seats', 'game_events', 'game_players', 'users', 'user_identities', 'user_sessions'];
+const appTables = ['games', 'game_seats', 'game_events', 'game_players', 'users', 'user_identities', 'user_sessions', 'rating_history'];
 
 export async function migrate(pool: pg.Pool, log: (message: string) => void = () => {}): Promise<number[]> {
   const client = await pool.connect();
