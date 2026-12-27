@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
-import { GameStore, HttpError } from './store';
+import { GameStore, HttpError, type HistoryCursor, type ProfileResponse } from './store';
 import { AccountStore, SESSION_TTL_SECONDS } from './accounts';
 import { OidcClient, OidcError, type AuthConfig } from './oidc';
 import { isValidUsername, USERNAME_RULES } from '../src/username';
@@ -18,6 +18,17 @@ const mime: Record<string, string> = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
 };
 const gameIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
+const historyCursorPattern = /^((\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\.\d{6}Z)~([A-Za-z0-9_-]{1,64})$/;
+
+const encodeCursor = (cursor: HistoryCursor) => `${cursor.startedAt}~${cursor.id}`;
+
+function parseCursor(value: string): HistoryCursor {
+  const [, startedAt, seconds, id] = historyCursorPattern.exec(value) ?? [];
+  const time = startedAt ? Date.parse(startedAt) : NaN;
+  // Date.parse rolls impossible dates such as February 30 forward; PostgreSQL would reject them.
+  if (Number.isNaN(time) || new Date(time).toISOString().slice(0, 19) !== seconds) throw new HttpError(400, 'Invalid history position.');
+  return { startedAt, id };
+}
 
 function json(res: ServerResponse, status: number, body: unknown, cookies: string[] = []) {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...(cookies.length ? { 'Set-Cookie': cookies } : {}), ...securityHeaders });
@@ -122,13 +133,13 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
   // The __Host- prefix pins the session cookie to this exact host over HTTPS; it cannot be used over plain-HTTP development.
   const sessionCookie = secure ? '__Host-pp_session' : 'pp_session';
   const clients = new Map((auth?.providers ?? []).map(provider => [provider.id, new OidcClient(provider, `${auth!.publicUrl.origin}/api/auth/${provider.id}/callback`)]));
-  const loginCookies = { login: 'pp_login', game: 'pp_login_game' };
+  const loginCookies = { login: 'pp_login', game: 'pp_login_game', page: 'pp_login_page' };
   const authCookiePath = '/api/auth';
 
   const clearSession = () => setCookie(sessionCookie, '', { maxAge: 0, secure });
-  const home = (game?: string, signin?: string) => {
+  const home = (game?: string, signin?: string, page = '/') => {
     const query = new URLSearchParams({ ...(game ? { game } : {}), ...(signin ? { signin } : {}) }).toString();
-    return query ? `/?${query}` : '/';
+    return query ? `${page}?${query}` : page;
   };
 
   /** Mutating account requests must come from this site. SameSite=Lax cookies already block cross-site sends; this is defense in depth. */
@@ -157,7 +168,9 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
       if (!client) return false;
       if (req.method !== 'GET') return send(405, { error: 'Method not allowed.' });
       if (flow[2] === 'login') {
-        if (!authLimiter.allow(clientKey(req, trustProxy))) return go(home(undefined, 'throttled'));
+        // Sign-in returns to the profile page when started there, otherwise to the lobby or the player's game.
+        const page = url.searchParams.get('to') === 'profile' ? '/profile' : '/';
+        if (!authLimiter.allow(clientKey(req, trustProxy))) return go(home(undefined, 'throttled', page));
         const requested = url.searchParams.get('game');
         const game = requested && gameIdPattern.test(requested) ? requested : '';
         try {
@@ -165,29 +178,49 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
           return go(started.url, [
             setCookie(loginCookies.login, started.cookie, { maxAge: 600, path: authCookiePath, secure }),
             setCookie(loginCookies.game, game, { maxAge: game ? 600 : 0, path: authCookiePath, secure }),
+            setCookie(loginCookies.page, page === '/profile' ? 'profile' : '', { maxAge: page === '/profile' ? 600 : 0, path: authCookiePath, secure }),
           ]);
         } catch (error) {
           console.error(`Sign-in could not start: ${describe(error)}`);
-          return go(home(undefined, 'failed'));
+          return go(home(undefined, 'failed', page));
         }
       }
       const returned = cookies.get(loginCookies.game);
       const game = returned && gameIdPattern.test(returned) ? returned : undefined;
+      const page = cookies.get(loginCookies.page) === 'profile' ? '/profile' : '/';
       const spent = [
         setCookie(loginCookies.login, '', { maxAge: 0, path: authCookiePath, secure }),
         setCookie(loginCookies.game, '', { maxAge: 0, path: authCookiePath, secure }),
+        setCookie(loginCookies.page, '', { maxAge: 0, path: authCookiePath, secure }),
       ];
-      if (!authLimiter.allow(clientKey(req, trustProxy))) return go(home(game, 'throttled'), spent);
+      if (!authLimiter.allow(clientKey(req, trustProxy))) return go(home(game, 'throttled', page), spent);
       try {
         const subject = await client.complete(url.searchParams, cookies.get(loginCookies.login));
         const session = await accounts.signIn(client.provider.id, subject);
         if (token) await accounts.signOut(token);
-        return go(home(game), [...spent, setCookie(sessionCookie, session.token, { maxAge: SESSION_TTL_SECONDS, secure })]);
+        return go(home(game, undefined, page), [...spent, setCookie(sessionCookie, session.token, { maxAge: SESSION_TTL_SECONDS, secure })]);
       } catch (error) {
         const denied = error instanceof OidcError && error.denied;
         if (!denied) console.error(`Sign-in failed: ${describe(error)}`);
-        return go(home(game, denied ? 'cancelled' : 'failed'), spent);
+        return go(home(game, denied ? 'cancelled' : 'failed', page), spent);
       }
+    }
+    if (url.pathname === '/api/profile') {
+      if (req.method !== 'GET') return send(405, { error: 'Method not allowed.' });
+      const account = token ? await accounts.find(token) : null;
+      if (!account) return send(401, { error: 'Sign in to see your profile.' }, token ? [clearSession()] : []);
+      const before = url.searchParams.get('before');
+      const cursor = before === null ? undefined : parseCursor(before);
+      const [page, first] = await Promise.all([
+        store.finishedGames(account.id, cursor),
+        cursor ? null : Promise.all([store.playerRecord(account.id), store.activeGames(account.id)]),
+      ]);
+      return send(200, {
+        username: account.username,
+        ...(first ? { record: first[0], active: first[1].games, moreActive: first[1].more } : {}),
+        games: page.games,
+        next: page.next && encodeCursor(page.next),
+      } satisfies ProfileResponse);
     }
     if (url.pathname === '/api/auth/session') {
       if (req.method !== 'GET') return send(405, { error: 'Method not allowed.' });
@@ -224,7 +257,7 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
   async function route(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url || '/', 'http://localhost');
     if (url.pathname === '/healthz') return json(res, 200, { status: 'ok' });
-    if (url.pathname.startsWith('/api/auth/') && (await authRoute(req, res, url))) return;
+    if ((url.pathname.startsWith('/api/auth/') || url.pathname === '/api/profile') && (await authRoute(req, res, url))) return;
     if (url.pathname === '/readyz') {
       if (options.isShuttingDown?.()) return json(res, 503, { status: 'shutting down' });
       try {
@@ -301,7 +334,8 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'Method not allowed.' });
     let path: string;
     try {
-      path = resolve(root, `.${decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)}`);
+      // The client renders the lobby, games and the profile page from index.html.
+      path = resolve(root, `.${decodeURIComponent(url.pathname === '/' || url.pathname === '/profile' ? '/index.html' : url.pathname)}`);
     } catch {
       return json(res, 400, { error: 'Bad request.' });
     }

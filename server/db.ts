@@ -143,10 +143,30 @@ export const migrations: { version: number; name: string; sql: string }[] = [
       CREATE INDEX rating_history_user_idx ON rating_history (user_id, rated_at);
     `,
   },
+  {
+    version: 6,
+    name: 'game-players',
+    // Mirrors each seat's signed-in owner (game_seats.user_id) for profiles. Unlike seat credentials, links outlive seat
+    // cleanup; deleting either side removes the link. Existing links come from rated games and current seats.
+    sql: `
+      CREATE TABLE game_players (
+        game_id text NOT NULL REFERENCES games (id) ON DELETE CASCADE,
+        side text NOT NULL CHECK (side IN ('white', 'black')),
+        user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        PRIMARY KEY (game_id, side),
+        UNIQUE (user_id, game_id)
+      );
+      INSERT INTO game_players (game_id, side, user_id)
+      SELECT game_id, side, user_id FROM rating_history
+      UNION
+      SELECT game_id, side, user_id FROM game_seats WHERE user_id IS NOT NULL
+      ON CONFLICT DO NOTHING;
+    `,
+  },
 ];
 
 export const latestSchemaVersion = Math.max(...migrations.map(migration => migration.version));
-const appTables = ['games', 'game_seats', 'game_events', 'users', 'user_identities', 'user_sessions', 'rating_history'];
+const appTables = ['games', 'game_seats', 'game_events', 'game_players', 'users', 'user_identities', 'user_sessions', 'rating_history'];
 
 export async function migrate(pool: pg.Pool, log: (message: string) => void = () => {}): Promise<number[]> {
   const client = await pool.connect();

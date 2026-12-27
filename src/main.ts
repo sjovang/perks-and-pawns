@@ -9,6 +9,7 @@ import type { ActionResult, ConfirmedMove, GameStore, PlayerView } from '../serv
 import { canAnimateLanding, matchFeedback, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
 import { GameSound } from './game-sound';
 import { initAccount } from './account';
+import { initProfile, seatKey } from './profile';
 
 const svgNamespace = 'http://www.w3.org/2000/svg';
 
@@ -112,8 +113,9 @@ let selectedPowerTarget: string | null = null;
 let powerStage: PowerStage | null = null;
 let phase: 'setup' | 'ban' | 'choice' | 'target' | 'playing';
 let remote: PlayerView | null = null;
-let roomId = new URLSearchParams(location.search).get('game');
-let secret = roomId ? localStorage.getItem(`night-gambit:${roomId}`) : null;
+const onProfilePage = location.pathname === '/profile';
+let roomId = onProfilePage ? null : new URLSearchParams(location.search).get('game');
+let secret = roomId ? localStorage.getItem(seatKey(roomId)) : null;
 let sending = false;
 let starting = false;
 let polling: number | undefined;
@@ -1396,7 +1398,7 @@ function stopPolling() {
 async function start() {
   if (starting) return;
   if (roomId === null) {
-    lobby.hidden = false;
+    lobby.hidden = onProfilePage;
     game.hidden = true;
     return;
   }
@@ -1408,7 +1410,7 @@ async function start() {
       setText(connectionStatus, 'Joining the game…');
       const joined = await request<Awaited<ReturnType<GameStore['join']>>>(`/api/rooms/${roomId}/join`, 'POST');
       secret = joined.token;
-      localStorage.setItem(`night-gambit:${roomId}`, secret);
+      localStorage.setItem(seatKey(roomId), secret);
     }
     const invite = new URL(location.pathname, location.href);
     invite.searchParams.set('game', roomId);
@@ -1433,7 +1435,7 @@ async function createGame() {
     const created = await request<Awaited<ReturnType<GameStore['create']>>>('/api/rooms', 'POST');
     roomId = created.id;
     secret = created.token;
-    localStorage.setItem(`night-gambit:${roomId}`, secret);
+    localStorage.setItem(seatKey(roomId), secret);
     const url = new URL(location.href);
     url.searchParams.set('game', roomId);
     history.replaceState(null, '', url);
@@ -1523,5 +1525,6 @@ element('#confirm-concede').addEventListener('click', () => {
   });
 });
 clearInteraction();
-initAccount(() => roomId);
+const profile = onProfilePage ? initProfile({ onExpired: () => void account.refresh() }) : null;
+const account = initAccount({ currentGame: () => roomId, onProfilePage, onSession: session => profile?.update(session) });
 void start();

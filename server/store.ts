@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { latestSchemaVersion } from './db';
 import { rateGame, type RatingRecord } from './rating';
-import { Match, type MatchAction, type MatchEvent, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
+import { Match, type MatchAction, type MatchEvent, type MatchResult, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
 import { INITIAL_BOARD_SIZE, PromotionRequired, type Promotion, type Side } from '../src/game';
 import { squareName, type PowerId } from '../src/powerups';
 
@@ -17,6 +17,8 @@ const PRESENCE = '15 seconds';
 /** Heartbeat writes are coalesced so the 1.5-second polling does not write on every request. */
 const SEAT_HEARTBEAT = '5 seconds';
 const GAME_HEARTBEAT = '60 seconds';
+/** A game's start time as UTC ISO text with microseconds; JavaScript dates would drop the precision history cursors need. */
+const startedAtText = `to_char(g.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 const notFound = () => new HttpError(404, 'Game not found or expired.');
 const invalidSeat = () => new HttpError(401, 'Your player session is not valid.');
@@ -42,6 +44,22 @@ export type ConfirmedMove = Pick<MoveEvent, 'from' | 'to' | 'castled'> & { board
 export type ActionResult = { ok: true; move?: ConfirmedMove };
 /** Resolves the requester's signed-in account, or null when signed out. */
 export type AccountLookup = () => Promise<string | null>;
+/** An unfinished game on a signed-in player's profile. It stays listed until it finishes or expires after INACTIVITY. */
+export type ActiveGame = { id: string; side: Side; opponent: string | null; status: 'waiting' | 'active'; startedAt: string };
+/** A finished game in a signed-in player's history. */
+export type FinishedGame = { side: Side; opponent: string | null; result: MatchResult; startedAt: string };
+export type PlayerRecord = { played: number; wins: number; draws: number; losses: number };
+/** Keyset position in a player's history: newest first by start time, then game ID. `startedAt` keeps PostgreSQL's microseconds. */
+export type HistoryCursor = { startedAt: string; id: string };
+export const HISTORY_PAGE_SIZE = 25;
+export const ACTIVE_GAMES_LIMIT = 50;
+/**
+ * GET /api/profile. The first page also carries `record` and `active` (most recently played first, at most ACTIVE_GAMES_LIMIT;
+ * `moreActive` says whether some were left out). `games` holds finished games only; `next` is the opaque position of the following page.
+ */
+export type ProfileResponse = {
+  username: string | null; record?: PlayerRecord; active?: ActiveGame[]; moreActive?: boolean; games: FinishedGame[]; next: string | null;
+};
 
 type HistoryEvent = Extract<MatchEvent, { type: 'setup' | 'move' | 'power' }>;
 const pregame = (phase: MatchSnapshot['phase']) => phase === 'setup' || phase === 'ban';
@@ -122,6 +140,23 @@ export class GameStore {
     );
   }
 
+  /**
+   * Mirrors the game's seat owners into game_players, which keeps profile links after seat credentials are cleaned up.
+   * Owners change only before the board opens; callers hold the game row lock. An account holding both seats is linked
+   * once, by the host's seat.
+   */
+  private async syncPlayers(client: pg.PoolClient, id: string) {
+    await client.query('DELETE FROM game_players WHERE game_id = $1', [id]);
+    await client.query(
+      `INSERT INTO game_players (game_id, side, user_id)
+       SELECT DISTINCT ON (s.user_id) s.game_id, s.side, s.user_id
+       FROM game_seats s JOIN game_events host ON host.game_id = s.game_id AND host.seq = 1
+       WHERE s.game_id = $1 AND s.user_id IS NOT NULL
+       ORDER BY s.user_id, s.side <> host.side`,
+      [id],
+    );
+  }
+
   /** `userId` links the seat to a signed-in player; seats follow their player's account until the board opens. */
   async create(userId: string | null = null): Promise<{ id: string; token: string; side: Side }> {
     const id = newToken(), token = newToken();
@@ -134,6 +169,7 @@ export class GameStore {
       );
       await client.query(`INSERT INTO game_seats (game_id, side, token_hash, user_id) VALUES ($1, $2, $3, $4)`, [id, side, digest(token), userId]);
       await this.appendEvents(client, id, [{ type: 'created', side }]);
+      if (userId) await this.syncPlayers(client, id);
     });
     return { id, token, side };
   }
@@ -156,6 +192,7 @@ export class GameStore {
         [id, side, digest(token), userId],
       );
       if (!seat.rowCount) throw new HttpError(409, 'This game already has two players.');
+      if (userId) await this.syncPlayers(client, id);
       await client.query('UPDATE games SET last_activity_at = now(), updated_at = now() WHERE id = $1', [id]);
       await this.appendEvents(client, id, [{ type: 'joined', side }]);
       return { token, side };
@@ -217,11 +254,16 @@ export class GameStore {
     if (account && pregame(row.snapshot.phase)) {
       const userId = await account();
       if (userId !== row.user_id) {
-        await this.pool.query(
-          `UPDATE game_seats s SET user_id = $3 FROM games g
-           WHERE s.game_id = $1 AND s.side = $2 AND g.id = s.game_id AND g.snapshot->>'phase' IN ('setup', 'ban')`,
-          [id, row.side, userId],
-        );
+        // Lock the game before the seat, as act() and join() do, so concurrent requests cannot deadlock.
+        await this.transaction(async client => {
+          await client.query('SELECT 1 FROM games WHERE id = $1 FOR UPDATE', [id]);
+          const moved = await client.query(
+            `UPDATE game_seats s SET user_id = $3 FROM games g
+             WHERE s.game_id = $1 AND s.side = $2 AND g.id = s.game_id AND g.snapshot->>'phase' IN ('setup', 'ban')`,
+            [id, row.side, userId],
+          );
+          if (moved.rowCount) await this.syncPlayers(client, id);
+        });
         return this.view(id, token);
       }
     }
@@ -278,7 +320,8 @@ export class GameStore {
       if (action?.type !== 'setup' && seats.rows.length !== 2) throw new HttpError(409, 'Wait for your opponent to join.');
       const { snapshot: saved } = game.rows[0];
       if (userId !== undefined && pregame(saved.phase)) {
-        await client.query('UPDATE game_seats SET user_id = $3 WHERE game_id = $1 AND side = $2 AND user_id IS DISTINCT FROM $3', [id, seat.side, userId]);
+        const moved = await client.query('UPDATE game_seats SET user_id = $3 WHERE game_id = $1 AND side = $2 AND user_id IS DISTINCT FROM $3', [id, seat.side, userId]);
+        if (moved.rowCount) await this.syncPlayers(client, id);
       }
       const history = !saved.history || !saved.usedPowers ? (await client.query<{ payload: HistoryEvent }>(
         `SELECT payload FROM game_events WHERE game_id = $1 AND type IN ('setup', 'move', 'power') ORDER BY seq`,
@@ -337,6 +380,61 @@ export class GameStore {
         [id, side, owners[side], change.score, change.opponent, change.expected / 100, change.k, change.before, change.after],
       );
     }
+  }
+
+  /** A player's unfinished games, most recently played or opened first. Games past INACTIVITY are left out: they can't be continued and cleanup deletes them. */
+  async activeGames(userId: string, limit = ACTIVE_GAMES_LIMIT): Promise<{ games: ActiveGame[]; more: boolean }> {
+    const { rows } = await this.pool.query<{ id: string; side: Side; opponent: string | null; started_at: string; joined: boolean }>(
+      `SELECT g.id, p.side, u.username AS opponent, ${startedAtText} AS started_at,
+              EXISTS (SELECT 1 FROM game_seats s WHERE s.game_id = g.id AND s.side <> p.side) AS joined
+       FROM game_players p
+       JOIN games g ON g.id = p.game_id
+       LEFT JOIN game_players o ON o.game_id = p.game_id AND o.side <> p.side
+       LEFT JOIN users u ON u.id = o.user_id
+       WHERE p.user_id = $1 AND g.status <> 'finished' AND g.last_activity_at >= now() - $2::interval
+       ORDER BY g.last_activity_at DESC, g.created_at DESC, g.id DESC
+       LIMIT $3`,
+      [userId, INACTIVITY, limit + 1],
+    );
+    return {
+      games: rows.slice(0, limit).map(row => ({
+        id: row.id, side: row.side, opponent: row.opponent, status: row.joined ? 'active' : 'waiting', startedAt: row.started_at,
+      })),
+      more: rows.length > limit,
+    };
+  }
+
+  /** One page of a player's finished games, newest first by start time. */
+  async finishedGames(userId: string, before?: HistoryCursor, limit = HISTORY_PAGE_SIZE): Promise<{ games: FinishedGame[]; next: HistoryCursor | null }> {
+    const { rows } = await this.pool.query<{ id: string; side: Side; result: MatchResult; opponent: string | null; started_at: string }>(
+      `SELECT g.id, p.side, g.result, u.username AS opponent, ${startedAtText} AS started_at
+       FROM game_players p
+       JOIN games g ON g.id = p.game_id
+       LEFT JOIN game_players o ON o.game_id = p.game_id AND o.side <> p.side
+       LEFT JOIN users u ON u.id = o.user_id
+       WHERE p.user_id = $1 AND g.status = 'finished'
+         AND ($2::timestamptz IS NULL OR (g.created_at, g.id) < ($2::timestamptz, $3::text))
+       ORDER BY g.created_at DESC, g.id DESC
+       LIMIT $4`,
+      [userId, before?.startedAt ?? null, before?.id ?? null, limit + 1],
+    );
+    const games = rows.slice(0, limit).map(row => ({ side: row.side, opponent: row.opponent, result: row.result, startedAt: row.started_at }));
+    const last = rows[limit - 1];
+    return { games, next: rows.length > limit ? { startedAt: last.started_at, id: last.id } : null };
+  }
+
+  /** Wins, draws and losses across a player's finished games. */
+  async playerRecord(userId: string): Promise<PlayerRecord> {
+    const { rows } = await this.pool.query<PlayerRecord>(
+      `SELECT count(*)::int AS played,
+              count(*) FILTER (WHERE g.result->>'winner' = p.side)::int AS wins,
+              count(*) FILTER (WHERE g.result->>'winner' IS NULL)::int AS draws,
+              count(*) FILTER (WHERE g.result->>'winner' <> p.side)::int AS losses
+       FROM game_players p JOIN games g ON g.id = p.game_id
+       WHERE p.user_id = $1 AND g.status = 'finished'`,
+      [userId],
+    );
+    return rows[0];
   }
 
   /** Deletes unfinished games and finished-game seat credentials that have been inactive past INACTIVITY. Finished games and events are kept. */

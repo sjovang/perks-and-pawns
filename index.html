@@ -25,7 +25,8 @@
         <button type="button" class="text-button" id="feedback-button">Send feedback</button>
         <button type="button" class="text-button" id="help-button">How to play</button>
         <span id="sign-in-links" class="sign-in-links"></span>
-        <button type="button" class="text-button profile-button" id="profile-button" aria-haspopup="dialog" hidden></button>
+        <a class="text-button profile-button" id="profile-link" href="/profile" hidden></a>
+        <button type="button" class="text-button profile-button" id="choose-username" aria-haspopup="dialog" hidden>Choose username</button>
       </div>
     </header>
 
@@ -46,6 +47,53 @@
           </div>
         </div>
       </div>
+      <section id="profile" class="profile" aria-labelledby="profile-title" hidden>
+        <h1 id="profile-title" tabindex="-1">Your profile</h1>
+        <p id="profile-summary" class="profile-summary"></p>
+        <div id="profile-sign-in" class="profile-sign-in" hidden></div>
+        <section id="profile-active" class="profile-panel" aria-labelledby="profile-active-title" hidden>
+          <h2 id="profile-active-title">Active games</h2>
+          <p class="profile-note" id="profile-active-note">Most recently played first.</p>
+          <table class="profile-games" aria-labelledby="profile-active-title" aria-describedby="profile-active-note">
+            <thead><tr><th scope="col">Opponent</th><th scope="col">Status</th></tr></thead>
+            <tbody id="profile-active-rows"></tbody>
+          </table>
+          <p id="profile-active-status" class="profile-games-status"></p>
+        </section>
+        <section id="profile-history" class="profile-panel" aria-labelledby="profile-games-title" hidden>
+          <h2 id="profile-games-title">Game history</h2>
+          <p class="profile-note" id="profile-games-note">Finished games, newest first. Scores show your points first.</p>
+          <table id="profile-games" class="profile-games" aria-labelledby="profile-games-title" aria-describedby="profile-games-note" hidden>
+            <thead><tr><th scope="col">Opponent</th><th scope="col">Score</th><th scope="col">Result</th></tr></thead>
+            <tbody id="profile-game-rows"></tbody>
+          </table>
+          <p id="profile-games-status" class="profile-games-status" role="status" tabindex="-1"></p>
+          <div class="profile-history-actions">
+            <button type="button" class="text-button room-link" id="profile-games-retry" hidden>Try again</button>
+            <button type="button" class="text-button room-link" id="profile-games-more" hidden>Show older games</button>
+            <a class="power-confirm room-link" id="profile-games-create" href="/" hidden>Create a game</a>
+          </div>
+        </section>
+        <section id="profile-account" class="profile-panel profile-account" aria-labelledby="profile-account-title" hidden>
+          <h2 id="profile-account-title">Account</h2>
+          <div id="profile-main">
+            <p class="profile-note">We store your username, the ID your sign-in provider gives us, your rating, and the games you play while signed in. We don’t store your name, email or avatar. Opponents you play while signed in see your username in their game history.</p>
+            <div class="power-actions">
+              <button type="button" class="text-button" id="profile-sign-out">Sign out</button>
+              <button type="button" class="text-button" id="profile-delete">Delete account</button>
+            </div>
+          </div>
+          <div id="profile-delete-confirm" class="profile-delete" role="group" aria-labelledby="profile-delete-title" hidden>
+            <h3 id="profile-delete-title">Delete your account?</h3>
+            <p>This permanently removes your username, your sign-in link, your rating and your game history. Your opponents’ histories keep the games, without your name. You can sign in again later to start a new profile.</p>
+            <div class="power-actions">
+              <button type="button" class="text-button" id="profile-delete-cancel">Keep account</button>
+              <button type="button" class="power-confirm" id="profile-delete-confirm-button">Delete account</button>
+            </div>
+          </div>
+          <p id="profile-status" class="form-status" role="status" aria-live="polite"></p>
+        </section>
+      </section>
       <section id="pregame" class="pregame" aria-labelledby="pregame-title" hidden>
         <div id="room-invite" class="room-invite" hidden>
           <label for="invite-link">Private invite link</label>
@@ -271,32 +319,6 @@
         <button type="submit" class="power-confirm" id="username-submit">Save username</button>
       </div>
     </form>
-  </dialog>
-  <dialog id="profile-dialog" class="info-dialog" aria-labelledby="profile-title">
-    <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
-    <h2 id="profile-title">Your profile</h2>
-    <div class="profile-body">
-      <div id="profile-main">
-        <dl class="profile-fields">
-          <dt>Username</dt>
-          <dd id="profile-username"></dd>
-        </dl>
-        <p class="feedback-hint">We store only your username and the ID your sign-in provider gives us. We don’t store your name, email or avatar.</p>
-        <p id="profile-status" class="form-status" role="status" aria-live="polite"></p>
-        <div class="power-actions">
-          <button type="button" class="text-button" id="profile-sign-out">Sign out</button>
-          <button type="button" class="text-button" id="profile-delete">Delete account</button>
-        </div>
-      </div>
-      <div id="profile-delete-confirm" class="profile-delete" role="group" aria-labelledby="profile-delete-title" hidden>
-        <h3 id="profile-delete-title">Delete your account?</h3>
-        <p>This permanently removes your username and your sign-in link. You can sign in again later to start a new profile.</p>
-        <div class="power-actions">
-          <button type="button" class="text-button" id="profile-delete-cancel">Keep account</button>
-          <button type="button" class="power-confirm" id="profile-delete-confirm-button">Delete account</button>
-        </div>
-      </div>
-    </div>
   </dialog>
   <dialog id="feedback-dialog" class="info-dialog" aria-labelledby="feedback-title">
     <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
