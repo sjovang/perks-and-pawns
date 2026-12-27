@@ -41,15 +41,51 @@ test.each([6, 8, 10])('power-ups are due after every %i completed moves per play
   expect(isPowerDue(interval * 2, interval, interval)).toBe(true);
 });
 
-test('the last playable unused card is offered on its own before the pool refills', () => {
+test('the last playable unused card survives a refill alongside a different unbanned choice', () => {
   const banned = ['radar', 'scout'] as const;
   const used = powers.filter(({ id }) => id !== 'radar' && id !== 'scout' && id !== 'expand').map(({ id }) => id);
   const board = state();
-  expect(powerOfferPool(board, 'white', banned, used)).toEqual({ available: ['expand'], refreshed: false });
+  const last = powerOfferPool(board, 'white', banned, used);
+  expect(last.refreshed).toBe(true);
+  expect(last.offered).toContain('expand');
+  expect(new Set(last.offered).size).toBe(2);
   const fresh = powerOfferPool(board, 'black', banned, [...used, 'expand']);
   expect(fresh.refreshed).toBe(true);
-  expect(fresh.available).toContain('expand');
-  expect(fresh.available).not.toContain('scout');
+  expect(new Set(fresh.offered).size).toBe(2);
+  expect(fresh.offered).not.toContain('scout');
+  expect(fresh.offered).not.toContain('radar');
+});
+
+test('fills just the missing slot with a tactical variant for a movable piece', () => {
+  const board = empty();
+  board[7][5] = { type: 'king', side: 'black' };
+  board[6][0] = { type: 'rook', side: 'black' };
+  board[7][7] = { type: 'king', side: 'white' };
+  board[5][4] = { type: 'queen', side: 'white' };
+  const clear = { ...state(board), fogOfWar: false };
+  const { offered, refreshed } = powerOfferPool(clear, 'white', ['expand', 'decoy'], [], () => 0.99);
+  expect(refreshed).toBe(true);
+  expect(offered).toEqual(['fortify', 'queen-sentry']);
+  expect(boardTargets(offered[1], clear, 'white')).toEqual([{ square: [5, 4], value: '5,4' }]);
+  expect(() => applyPower(clear, 'white', offered[1], '7,7')).toThrow();
+});
+
+test('a power cannot take the place of the only legal move', () => {
+  const board = empty();
+  board[7][0] = { type: 'king', side: 'white' };
+  board[6][2] = { type: 'king', side: 'black' };
+  board[0][7] = { type: 'rook', side: 'black' };
+  const original = state(board);
+  expect(targets('decoy', original, 'white').some(target => target.value === '6,0')).toBe(false);
+  expect(() => applyPower(original, 'white', 'decoy', '6,0')).toThrow();
+  expect(board[6][0]).toBeNull();
+});
+
+test('a restored pawn replaces a fortified piece rather than capturing it', () => {
+  const original = state();
+  original.board[4][3] = { type: 'rook', side: 'black', fortified: true };
+  original.captured.push({ side: 'white', square: [4, 3] });
+  expect(applyPower(original, 'white', 'sub', '0').board[4][3]).toEqual({ type: 'pawn', side: 'white' });
 });
 
 test('repeated expansion preserves all pieces, captured squares, and overlapping reveals', () => {
@@ -110,6 +146,7 @@ test('pawns retain both starting-rank double advances after two expansions', () 
 
 test('Super Sub returns a pawn, records a replaced pawn, and cannot replace a king', () => {
   const board = empty();
+  board[7][0] = { side: 'white', type: 'king' };
   board[4][3] = { side: 'black', type: 'pawn' };
   board[3][3] = { side: 'black', type: 'king' };
   const original = state(board);
@@ -153,6 +190,7 @@ test('upgraded pawn advances and captures two squares, respecting blockers', () 
 
 test('temporary protection, smoke, and decoys expire at the proper turn', () => {
   const board = empty();
+  board[7][0] = { side: 'white', type: 'king' };
   board[6][4] = { side: 'white', type: 'pawn' };
   let result = applyPower(state(board), 'white', 'fortify', '6,4');
   result = applyPower(result, 'white', 'smoke', '6,4');

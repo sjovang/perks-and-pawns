@@ -5,6 +5,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { GameStore, HttpError } from './store';
 import { feedbackPage } from './feedback';
 import type { MatchAction } from '../src/online-match';
+import { isPromotion, type MoveInput, type Square } from '../src/game';
+import { isPowerId } from '../src/powerups';
 
 const securityHeaders = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
 const mime: Record<string, string> = {
@@ -30,9 +32,17 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   }
 }
 
+function parseMove(value: unknown): MoveInput {
+  const move = value as Record<string, unknown> | null;
+  const isSquare = (square: unknown): square is Square => Array.isArray(square) && square.length === 2 && square.every(Number.isInteger);
+  if (!move || !isSquare(move.from) || !isSquare(move.to) || (move.promotion !== undefined && !isPromotion(move.promotion))) {
+    throw new HttpError(400, 'Invalid move.');
+  }
+  return { from: move.from, to: move.to, ...(move.promotion ? { promotion: move.promotion } : {}) };
+}
+
 function parseAction(value: unknown): MatchAction {
   const action = value as Record<string, unknown> | null;
-  const isSquare = (square: unknown) => Array.isArray(square) && square.length === 2 && square.every(Number.isInteger);
   if (!action || typeof action !== 'object' || typeof action.type !== 'string') throw new HttpError(400, 'Invalid action.');
   if (action.type === 'concede' || action.type === 'offer-draw') return { type: action.type };
   if (action.type === 'respond-draw' && typeof action.accept === 'boolean') return { type: 'respond-draw', accept: action.accept };
@@ -40,11 +50,12 @@ function parseAction(value: unknown): MatchAction {
       (action.variant === undefined || action.variant === 'standard' || action.variant === 'chess960')) {
     return { type: 'setup', interval: action.interval, fogOfWar: action.fogOfWar, ...(action.variant === undefined ? {} : { variant: action.variant }) };
   }
-  if (action.type === 'ban' && typeof action.id === 'string') return { type: 'ban', id: action.id as never };
-  if (action.type === 'power' && typeof action.id === 'string' && (action.target === undefined || typeof action.target === 'string')) {
-    return { type: 'power', id: action.id as never, ...(action.target === undefined ? {} : { target: action.target }) };
+  if (action.type === 'ban' && isPowerId(action.id)) return { type: 'ban', id: action.id };
+  if (action.type === 'power' && isPowerId(action.id) && (action.target === undefined || typeof action.target === 'string')) {
+    return { type: 'power', id: action.id, ...(action.target === undefined ? {} : { target: action.target }) };
   }
-  if (action.type === 'move' && isSquare(action.from) && isSquare(action.to)) return { type: 'move', from: action.from as never, to: action.to as never };
+  if (action.type === 'move') return { type: 'move', ...parseMove(action) };
+  if (action.type === 'claim-draw') return { type: 'claim-draw', ...(action.move === undefined ? {} : { move: parseMove(action.move) }) };
   throw new HttpError(400, 'Invalid action.');
 }
 

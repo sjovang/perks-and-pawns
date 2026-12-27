@@ -271,11 +271,14 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     await act(white.token, { type: 'move', from: [7, 1], to: [6, 1] });
     const usedPowers = powers.map(({ id }) => id).filter(id => id !== 'recon' && !banned.includes(id));
     await db.query(`UPDATE games SET snapshot = snapshot || $2::jsonb WHERE id = $1`, [host.id, JSON.stringify({ usedPowers })]);
-    expect(await triggerOffer(12, { type: 'move', from: [2, 2], to: [4, 2] })).toEqual(['recon']);
-    expect((await call(server.url, `${room}/action`, { method: 'POST', token: white.token, body: { type: 'power', id: 'expand' } })).status).toBe(400);
+    expect(await triggerOffer(12, { type: 'move', from: [2, 2], to: [4, 2] })).toEqual(['recon', 'expand']);
+    expect((await view(white.token)).body.pendingResets).toBe(1);
+    expect((await view(black.token)).body).toMatchObject({ pendingResets: 1, offered: [], targets: {} });
     await act(white.token, { type: 'power', id: 'recon' });
     await act(white.token, { type: 'move', from: [8, 1], to: [8, 0] });
-    expect(await triggerOffer(18, { type: 'move', from: [2, 8], to: [3, 8] })).toEqual(['recon', 'expand']);
+    const third = await triggerOffer(18, { type: 'move', from: [2, 8], to: [3, 8] });
+    expect(third).toContain('expand');
+    expect(third).not.toContain('recon');
     await act(white.token, { type: 'power', id: 'expand' });
     await act(white.token, { type: 'move', from: [9, 1], to: [11, 1] });
     const powerUses = [
@@ -298,6 +301,66 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     await db.query(`UPDATE game_events SET payload = payload - 'opponentVisibility' WHERE game_id = $1 AND type = 'move' AND side = 'black'`, [host.id]);
     expect((await view(white.token)).body.moves[1]).toEqual({ side: 'black', from: null, to: null });
     expect((await view(black.token)).body.moves[1]).toEqual({ side: 'black', from: 'd7', to: 'd5' });
+  });
+
+  it('requires a promotion choice, commits it once, and filters the log by destination visibility', async () => {
+    const server = await startInstance();
+    const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
+    const board = Array.from({ length: 8 }, () => Array<{ side: string; type: string } | null>(8).fill(null));
+    board[7][0] = { side: 'white', type: 'king' };
+    board[1][2] = { side: 'white', type: 'pawn' };
+    board[0][7] = { side: 'black', type: 'king' };
+    await db.query(`UPDATE games SET snapshot = snapshot || $2::jsonb WHERE id = $1`, [host.id, JSON.stringify({ board, phase: 'playing' })]);
+    const act = (promotion?: string) => call(server.url, `${room}/action`, {
+      method: 'POST', token: white.token, body: { type: 'move', from: [1, 2], to: [0, 2], promotion },
+    });
+    expect((await act()).status).toBe(422);
+    expect((await act('king')).status).toBe(400);
+    expect((await call(server.url, room, { token: white.token })).body.moves).toEqual([]);
+    expect((await act('rook')).status).toBe(200);
+    const view = (await call(server.url, room, { token: white.token })).body;
+    expect(view.moves).toEqual([{ side: 'white', from: 'c7', to: 'c8', promotion: 'rook' }]);
+    expect(view.board[0][2]).toEqual({ side: 'white', type: 'rook' });
+    expect((await call(server.url, room, { token: black.token })).body.moves).toEqual([{ side: 'white', from: null, to: null }]);
+  });
+
+  it('replays trusted old moves for a declared claim and discloses an incomplete history instead of guessing', async () => {
+    const server = await startInstance();
+    const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
+    const act = async (token: string, body: unknown) => {
+      expect((await call(server.url, `${room}/action`, { method: 'POST', token, body })).status).toBe(200);
+    };
+    const view = async (token: string) => (await call(server.url, room, { token })).body;
+    await act(host.token, { type: 'setup', interval: 6 });
+    const { draft } = await view(white.token);
+    await act(white.token, { type: 'ban', id: draft[0] });
+    await act(black.token, { type: 'ban', id: draft[1] });
+    const cycle = [[[7,6],[5,5]], [[0,6],[2,5]], [[5,5],[7,6]], [[2,5],[0,6]]];
+    for (let i = 0; i < 7; i++) {
+      const [from, to] = cycle[i % 4];
+      await act(i % 2 ? black.token : white.token, { type: 'move', from, to });
+    }
+    await db.query(`UPDATE games SET snapshot = snapshot - 'history' WHERE id = $1`, [host.id]);
+    expect(await view(white.token)).not.toHaveProperty('trackingFrom');
+    const legacy = (await db.query(`UPDATE games SET snapshot = jsonb_set(snapshot - 'history', '{counts,white}', '5') WHERE id = $1 RETURNING snapshot, revision`, [host.id])).rows[0];
+    const views = await Promise.all([view(white.token), view(black.token)]);
+    for (const seat of views) expect(seat.trackingFrom).toBe(8);
+    const migrated = (await db.query(`SELECT snapshot, revision FROM games WHERE id = $1`, [host.id])).rows[0];
+    expect(migrated.snapshot.history.trackingFrom).toBe(8);
+    expect(migrated.revision).toBe(legacy.revision + 1);
+    legacy.snapshot.counts.white = 4;
+    await db.query(`UPDATE games SET snapshot = $2 WHERE id = $1`, [host.id, legacy.snapshot]);
+    await act(black.token, { type: 'claim-draw', move: { from: [2, 5], to: [0, 6] } });
+    const result = await view(white.token);
+    expect(result.moves).toHaveLength(7);
+    expect(result.result).toEqual({ reason: 'threefold', winner: null });
+    expect(result).not.toHaveProperty('history');
   });
 
   it('restores used cards from committed events and repairs a legacy pending offer', async () => {
@@ -352,6 +415,8 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const view = async (token: string) => (await call(server.url, room, { token })).body;
     const move = { type: 'move', from: [1, 4], to: [3, 4] };
     await db.query(`UPDATE games SET snapshot = snapshot || '{"phase":"playing"}'::jsonb WHERE id = $1`, [host.id]);
+    expect((await act(white.token, { type: 'offer-draw' })).status).toBe(400);
+    await db.query(`UPDATE games SET snapshot = snapshot || '{"counts":{"white":18,"black":18},"rewarded":{"white":18,"black":18}}'::jsonb WHERE id = $1`, [host.id]);
     expect((await act(white.token, { type: 'offer-draw' })).status).toBe(200);
     expect((await act(white.token, { type: 'respond-draw', accept: true })).status).toBe(400);
     expect((await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] })).status).toBe(200);

@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { beforeAll, describe, expect, test } from 'vitest';
 import { applyMatchAction, createMatch, type Match } from '../src/match';
 import type { Board } from '../src/game';
 import { powers, targets } from '../src/powerups';
@@ -67,14 +67,50 @@ test('resignation ends a game once and assigns the opponent as winner', () => {
   expect(() => applyMatchAction(match, 'white', { type: 'resign' }, now)).toThrow('Game has finished');
 });
 
-test('records checkmate after a legal move', () => {
+function endgame() {
   const match = playing();
   const board: Board = Array.from({ length: 8 }, () => Array(8).fill(null));
   board[0][0] = { side: 'black', type: 'king' };
   board[2][2] = { side: 'white', type: 'king' };
   board[2][1] = { side: 'white', type: 'queen' };
   match.board = board;
-  const next = applyMatchAction(match, 'white', { type: 'move', from: [2, 1], to: [1, 1] }, now);
+  return match;
+}
+
+test('records checkmate after a legal move', () => {
+  const next = applyMatchAction(endgame(), 'white', { type: 'move', from: [2, 1], to: [1, 1] }, now);
   expect(next.result).toEqual({ winner: 'white', reason: 'checkmate' });
   expect(next.events.at(-1)).toMatchObject({ type: 'finished', winner: 'white', reason: 'checkmate' });
+});
+
+test('supports explicit promotion and claims without changing the source position', () => {
+  const match = playing();
+  match.board[1][2] = { side: 'white', type: 'pawn' };
+  match.board[0][2] = null;
+  match.history.halfmoves = 99;
+  const claimed = applyMatchAction(match, 'white', { type: 'claim-draw', move: { from: [7, 6], to: [5, 5] } }, now);
+  expect(claimed.result).toEqual({ winner: null, reason: 'fifty-move' });
+  expect(claimed.board).toEqual(match.board);
+  const promoted = applyMatchAction(match, 'white', { type: 'move', from: [1, 2], to: [0, 2], promotion: 'knight' }, now);
+  expect(promoted.board[0][2]).toEqual({ side: 'white', type: 'knight' });
+  expect(promoted.history.halfmoves).toBe(0);
+  expect(match.board[1][2]?.type).toBe('pawn');
+});
+
+describe.each([
+  { file: 1, reason: 'checkmate', winner: 'white' },
+  { file: 2, reason: 'stalemate', winner: null },
+])('$reason when a perk is due', ({ file, reason, winner }) => {
+  let next: Match;
+  beforeAll(() => {
+    const match = endgame();
+    match.moveCounts = { white: 6, black: 6 };
+    match.rewarded.white = 6;
+    next = applyMatchAction(match, 'white', { type: 'move', from: [2, 1], to: [1, file] }, now, random);
+    expect(next.board[1][file]?.type).toBe('queen');
+  });
+
+  test('ends the game before offering a power, like the online match', () => {
+    expect(next.result).toEqual({ winner, reason });
+  });
 });

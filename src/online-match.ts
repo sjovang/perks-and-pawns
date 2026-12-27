@@ -1,18 +1,20 @@
-import { applyResolvedMove, chess960BackRank, type Piece, type Variant, hiddenAttacks, hiddenAttackTargets, hiddenThreats, inCheck, initialBoard, legalMoves, moveOptions, resolveMove, visibleSquares, type Board, type Side, type Square } from './game';
-import { applyPower, boardTargets, finishTurn, hasLegalMove, isPowerDue, matchPowerIds, powerOfferPool, sample, squareName, type CapturedPawn, type PowerId, type PowerState } from './powerups';
+import { chess960BackRank, type Piece, type Variant, hiddenAttacks, hiddenAttackTargets, hiddenThreats, inCheck, initialBoard, legalMoves, moveOptions, other, visibleSquares, type Board, type MoveInput, type Promotion, type Side, type Square } from './game';
+import { applyPower, boardTargets, isPowerDue, matchPowerIds, powerOfferPool, sample, squareName, type CapturedPawn, type PowerId, type PowerState } from './powerups';
+import { adjudicate, canOfferDraw, claimDraw, playMove, positionKey, recordPower, resignation, startHistory, type DrawHistory, type Result } from './rules';
 
 type Phase = 'setup' | 'ban' | 'choice' | 'playing' | 'over';
-export type MatchResult = { winner: Side | null; reason: 'checkmate' | 'stalemate' | 'concession' | 'agreement' };
+export type MatchResult = Result;
 export type MoveEvent = {
   type: 'move'; side: Side; from: Square; requested: Square; to: Square;
   capture: { side: Side; type: Piece['type']; square: Square } | null; promoted: boolean;
-  castled?: boolean;
+  castled?: boolean; promotion?: Promotion;
   opponentVisibility?: { from: boolean; to: boolean };
 };
 export type MatchEvent =
   | { type: 'setup'; side: Side; interval: number; fogOfWar: boolean; variant: Variant; draft: PowerId[] }
   | { type: 'ban'; side: Side; power: PowerId }
   | { type: 'offer'; side: Side; powers: PowerId[] }
+  | { type: 'pool-reset'; sequence: number }
   | { type: 'power'; side: Side; power: PowerId; target?: string; message: string }
   | { type: 'draw-offer'; side: Side }
   | { type: 'draw-response'; side: Side; accept: boolean }
@@ -25,6 +27,8 @@ export type MatchSnapshot = {
   fogOfWar?: boolean;
   banned: PowerId[]; draft: PowerId[]; offered: PowerId[];
   usedPowers?: PowerId[];
+  history?: DrawHistory;
+  resets?: number; seenResets?: Record<Side, number>;
   drawOffer?: Side | null;
   counts: Record<Side, number>; rewarded: Record<Side, number>;
   notice: string; noticeSide: Side | null; lastMove: Square[]; result: MatchResult | null;
@@ -33,7 +37,8 @@ export type MatchAction =
   | { type: 'setup'; interval: number; fogOfWar?: boolean; variant?: Variant }
   | { type: 'ban'; id: PowerId }
   | { type: 'power'; id: PowerId; target?: string }
-  | { type: 'move'; from: Square; to: Square }
+  | ({ type: 'move' } & MoveInput)
+  | { type: 'claim-draw'; move?: MoveInput }
   | { type: 'concede' }
   | { type: 'offer-draw' }
   | { type: 'respond-draw'; accept: boolean };
@@ -58,9 +63,12 @@ export class Match {
   result: MatchResult | null = null;
   private drawOffer: Side | null = null;
   private usedPowers: PowerId[] = [];
+  private history = startHistory(this);
+  private resets = 0;
+  private seenResets = { white: 0, black: 0 };
   private events: MatchEvent[] = [];
 
-  static fromSnapshot(snapshot: MatchSnapshot, powerHistory: readonly PowerId[] = []): Match {
+  static fromSnapshot(snapshot: MatchSnapshot, powerHistory: readonly PowerId[] = [], events: readonly MatchEvent[] = []): Match {
     if (snapshot?.version !== SNAPSHOT_VERSION) throw new Error(`Unsupported match snapshot version: ${String(snapshot?.version)}`);
     const match = new Match();
     const copy = structuredClone(snapshot);
@@ -69,15 +77,20 @@ export class Match {
       fogOfWar: copy.fogOfWar ?? true,
       reveal: new Set(copy.reveal), banned: copy.banned, draft: copy.draft, offered: copy.offered,
       usedPowers: copy.usedPowers ?? [...new Set(powerHistory)],
-      drawOffer: copy.drawOffer ?? null,
+      resets: copy.resets ?? 0, seenResets: copy.seenResets ?? { white: 0, black: 0 },
+      drawOffer: copy.drawOffer && canOfferDraw(copy.counts[copy.drawOffer], copy.rewarded[copy.drawOffer], copy.interval)
+        ? copy.drawOffer : null,
       counts: copy.counts, rewarded: copy.rewarded, notice: copy.notice, noticeSide: copy.noticeSide,
       lastMove: copy.lastMove, result: copy.result,
     });
-    if (copy.usedPowers === undefined && match.phase === 'choice') {
-      // Older snapshots can still have a pending offer that contains used cards.
-      const available = match.refreshOfferPool();
-      const valid = match.offered.filter(id => available.includes(id));
-      match.offered = [...new Set([...valid, ...available])].slice(0, 2);
+    match.history = copy.history ?? recoverHistory(copy, events);
+    if (!copy.history && (match.phase === 'choice' || match.phase === 'playing') && !powerAlreadyPlayed(copy)) {
+      const ending = adjudicate(match, match.history);
+      if (ending) match.finish(ending);
+    }
+    if ((!copy.history || !copy.usedPowers) && match.phase === 'choice') {
+      // Repair old offers identically on read and write, without drawing again on each poll.
+      match.deal(match.offered);
     }
     return match;
   }
@@ -88,6 +101,7 @@ export class Match {
       fogOfWar: this.fogOfWar,
       captured: this.captured, reveal: [...this.reveal], banned: this.banned, draft: this.draft, offered: this.offered,
       usedPowers: this.usedPowers,
+      history: this.history, resets: this.resets, seenResets: this.seenResets,
       drawOffer: this.drawOffer,
       counts: this.counts, rewarded: this.rewarded, notice: this.notice, noticeSide: this.noticeSide,
       lastMove: this.lastMove, result: this.result,
@@ -98,29 +112,35 @@ export class Match {
     return { board: this.board, captured: this.captured, reveal: this.reveal, message: '', fogOfWar: this.fogOfWar };
   }
 
-  private refreshOfferPool(): PowerId[] {
-    const { available, refreshed } = powerOfferPool(this.powerState(), this.turn, this.banned, this.usedPowers);
-    if (refreshed) this.usedPowers = [];
-    return available;
+  private deal(pending?: PowerId[]) {
+    const { offered, refreshed } = powerOfferPool(this.powerState(), this.turn, this.banned, this.usedPowers, Math.random, pending);
+    if (refreshed) {
+      this.usedPowers = [];
+      this.resets++;
+      this.events.push({ type: 'pool-reset', sequence: this.resets });
+    }
+    this.offered = offered;
   }
 
   private finish(result: MatchResult) {
     this.phase = 'over';
     this.result = result;
     this.drawOffer = null;
+    this.offered = [];
     this.notice = '';
     this.noticeSide = null;
     this.events.push({ type: 'finished', ...result });
   }
 
-  private adjudicate() {
-    if (!hasLegalMove(this.board, this.turn)) {
-      const checkmate = inCheck(this.board, this.turn);
-      this.finish({ winner: checkmate ? (this.turn === 'white' ? 'black' : 'white') : null, reason: checkmate ? 'checkmate' : 'stalemate' });
-      this.notice = checkmate ? `${this.turn === 'white' ? 'Black' : 'White'} wins by checkmate.` : 'Draw by stalemate.';
-      return true;
-    }
-    return false;
+  private mayOffer(side: Side) {
+    return this.phase === 'playing' && this.turn === side && !this.drawOffer &&
+      canOfferDraw(this.counts[side], this.rewarded[side], this.interval);
+  }
+
+  takeEvents(): MatchEvent[] {
+    const events = this.events;
+    this.events = [];
+    return events;
   }
 
   /** Applies an action and returns the events it produced. Throws without changing state when rejected. */
@@ -134,9 +154,7 @@ export class Match {
       this.events = [];
       throw error;
     }
-    const events = this.events;
-    this.events = [];
-    return events;
+    return this.takeEvents();
   }
 
   private apply(side: Side, action: MatchAction, host: Side) {
@@ -155,12 +173,15 @@ export class Match {
     if (action.type === 'ban' && this.phase === 'ban' && side === (this.banned.length ? 'black' : 'white') && this.draft.includes(action.id) && !this.banned.includes(action.id)) {
       this.banned.push(action.id);
       this.events.push({ type: 'ban', side, power: action.id });
-      if (this.banned.length === 2) this.phase = 'playing';
+      if (this.banned.length === 2) {
+        this.phase = 'playing';
+        this.history = startHistory(this);
+      }
       return;
     }
     const active = this.phase === 'playing' || this.phase === 'choice';
     if (action.type === 'concede' && active) {
-      this.finish({ winner: side === 'white' ? 'black' : 'white', reason: 'concession' });
+      this.finish(resignation(this, side, 'concession'));
       return;
     }
     if (action.type === 'respond-draw') {
@@ -172,13 +193,20 @@ export class Match {
     }
     if (this.drawOffer && this.drawOffer !== side) throw new Error('Respond to the draw offer first.');
     if (side !== this.turn) throw new Error('It is not your turn.');
-    if (action.type === 'offer-draw' && this.phase === 'playing' && !this.drawOffer) {
+    if (action.type === 'claim-draw' && active && (!action.move || this.phase === 'playing')) {
+      const reason = claimDraw(this, this.history, action.move, this.fogOfWar ? this.reveal : undefined);
+      this.finish({ winner: null, reason });
+      return;
+    }
+    if (action.type === 'offer-draw' && this.mayOffer(side)) {
       this.drawOffer = side;
       this.events.push({ type: 'draw-offer', side });
       return;
     }
-    if (action.type === 'power' && this.phase === 'choice' && this.offered.includes(action.id)) {
+    if (action.type === 'power' && this.phase === 'choice' && this.offered.includes(action.id) && !this.banned.includes(action.id)) {
       const result = applyPower(this.powerState(), side, action.id, action.target);
+      this.seenResets[side] = this.resets;
+      recordPower(this.history, action.id);
       this.usedPowers.push(action.id);
       this.board = result.board;
       this.captured = result.captured;
@@ -189,27 +217,16 @@ export class Match {
       this.offered = [];
       this.phase = 'playing';
       this.events.push({ type: 'power', side, power: action.id, ...(action.target === undefined ? {} : { target: String(action.target) }), message: result.message });
-      this.adjudicate();
       return;
     }
     if (action.type === 'move' && this.phase === 'playing') {
-      const validSquare = (square: unknown): square is Square => Array.isArray(square) && square.length === 2 && square.every(n => Number.isInteger(n) && n >= 0 && n < this.board.length);
-      if (!validSquare(action.from) || !validSquare(action.to) || this.board[action.from[0]][action.from[1]]?.side !== side) throw new Error('Invalid move.');
-      const destination = this.fogOfWar ? resolveMove(this.board, action.from, action.to, this.reveal) : action.to;
-      if (!destination) throw new Error('Move blocked. Choose another move.');
-      const opponent = side === 'white' ? 'black' : 'white';
+      const opponent = other(side);
       const [fromRow, fromCol] = action.from;
-      const sawOrigin = !this.fogOfWar || (!this.board[fromRow][fromCol]?.concealed && visibleSquares(this.board, opponent).has(action.from.join(',')));
-      const result = applyResolvedMove(this.board, action.from, destination);
-      if (!result) throw new Error('Move is no longer legal.');
-      if (result.capture?.piece.type === 'pawn' && !result.capture.piece.decoy) this.captured.push({ side: result.capture.piece.side, square: result.capture.square });
-      delete result.piece.ability;
-      delete result.piece.concealed;
-      const promoted = result.piece.type === 'pawn' && (destination[0] === 0 || destination[0] === this.board.length - 1);
-      if (promoted) this.board[destination[0]][destination[1]] = { ...result.piece, type: 'queen', upgraded: false };
-      finishTurn(this.board, side);
+      const sawOrigin = !this.fogOfWar || (!this.board[fromRow]?.[fromCol]?.concealed && visibleSquares(this.board, opponent).has(action.from.join(',')));
+      const { move: result, destination } = playMove(this, this.history, action, this.fogOfWar ? this.reveal : undefined);
       this.events.push({
-        type: 'move', side, from: [...action.from], requested: [...action.to], to: [...result.to], promoted,
+        type: 'move', side, from: [...action.from], requested: [...action.to], to: [...result.to], promoted: !!action.promotion,
+        ...(action.promotion ? { promotion: action.promotion } : {}),
         ...(result.rook ? { castled: true } : {}),
         capture: result.capture ? { side: result.capture.piece.side, type: result.capture.piece.type, square: [...result.capture.square] } : null,
         opponentVisibility: { from: sawOrigin, to: !this.fogOfWar || visibleSquares(this.board, opponent).has(result.to.join(',')) },
@@ -219,11 +236,11 @@ export class Match {
       this.noticeSide = side;
       this.counts[side]++;
       this.reveal.clear();
-      this.turn = opponent;
-      const ended = this.adjudicate();
-      if (!ended && isPowerDue(this.counts[this.turn], this.interval, this.rewarded[this.turn])) {
+      const ending = adjudicate(this, this.history);
+      if (ending) this.finish(ending);
+      else if (isPowerDue(this.counts[this.turn], this.interval, this.rewarded[this.turn])) {
         this.rewarded[this.turn] = this.counts[this.turn];
-        this.offered = sample(this.refreshOfferPool(), 2);
+        this.deal();
         this.phase = 'choice';
         this.events.push({ type: 'offer', side: this.turn, powers: [...this.offered] });
       }
@@ -260,6 +277,8 @@ export class Match {
     return {
       side, board, turn: this.turn, phase: this.phase, interval: this.interval, fogOfWar: this.fogOfWar, variant: this.variant,
       movesUntilPerk, result: this.result, drawOffer: this.drawOffer,
+      canOfferDraw: this.mayOffer(side), trackingFrom: this.history.trackingFrom,
+      pendingResets: this.resets - this.seenResets[side],
       banned: this.banned, draft: this.draft,
       offered: this.turn === side && this.phase === 'choice' ? this.offered : [],
       visible: [...visible],
@@ -274,3 +293,56 @@ export class Match {
 }
 
 export type MatchView = ReturnType<Match['view']>;
+
+function powerAlreadyPlayed({ phase, rewarded, counts, turn }: MatchSnapshot): boolean {
+  return phase === 'playing' && rewarded[turn] > 0 && rewarded[turn] === counts[turn];
+}
+
+function recoverHistory(snapshot: MatchSnapshot, events: readonly MatchEvent[]): DrawHistory {
+  const ply = snapshot.counts.white + snapshot.counts.black;
+  const start = startHistory(snapshot);
+  if (snapshot.phase !== 'playing' && snapshot.phase !== 'choice' || !ply) return start;
+  const setup = events.find(event => event.type === 'setup');
+  // Old Chess960 setup events didn't store the randomly selected back rank.
+  if (setup && (setup.variant ?? 'standard') === 'standard' && (snapshot.variant ?? 'standard') === 'standard' &&
+      events.filter(event => event.type === 'move').length === ply) {
+    const position = { board: initialBoard(), turn: 'white' as Side, captured: [] as CapturedPawn[], banned: snapshot.banned };
+    const history = startHistory(position);
+    const counts = { white: 0, black: 0 };
+    const powers = { white: 0, black: 0 };
+    try {
+      for (const event of events) {
+        if (event.type !== 'power' && event.type !== 'move') continue;
+        if (event.side !== position.turn) throw new Error('Incomplete turn history.');
+        if (event.type === 'power') {
+          const state = applyPower({ ...position, reveal: new Set(), message: '', fogOfWar: snapshot.fogOfWar }, event.side, event.power, event.target);
+          position.board = state.board;
+          position.captured = state.captured;
+          recordPower(history, event.power);
+          powers[event.side]++;
+        } else {
+          const { move } = playMove(position, history, {
+            from: event.from, to: event.castled ? event.requested : event.to,
+            promotion: event.promotion ?? (event.promoted ? 'queen' : undefined),
+          });
+          if (move.to.join() !== event.to.join()) throw new Error('Inconsistent move history.');
+          counts[event.side]++;
+        }
+      }
+      if (positionKey(position) === start.last && (['white', 'black'] as const).every(side =>
+        counts[side] === snapshot.counts[side] && powers[side] + Number(snapshot.phase === 'choice' && side === snapshot.turn)
+          === snapshot.rewarded[side] / snapshot.interval)) return history;
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      console.warn('Legacy game history could not be replayed; starting draw tracking at migration.', error.name);
+    }
+  }
+  start.trackingFrom = ply;
+  if (powerAlreadyPlayed(snapshot)) {
+    // The first trustworthy position and quiet clock start after this turn's regular move.
+    start.positions = {};
+    start.resetPending = true;
+    start.trackingFrom++;
+  }
+  return start;
+}
