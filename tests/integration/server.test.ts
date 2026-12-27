@@ -79,7 +79,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await call(before.url, '/healthz')).status).toBe(200);
     expect((await call(before.url, '/readyz')).status).toBe(503);
     const results = await Promise.all([migrate(db), migrate(db), migrate(db)]);
-    expect(results.flat()).toEqual([1, 2, 3, 4]);
+    expect(results.flat()).toEqual([1, 2, 3, 4, 5]);
     expect(await migrate(db)).toEqual([]);
     expect((await call(before.url, '/readyz')).status).toBe(200);
     await stopInstance(before);
@@ -601,7 +601,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       await db.query("DELETE FROM users WHERE username IN ('abcdef', $1)", ['b'.repeat(32)]);
     });
 
-    it('stores nothing beyond the provider subject, a chosen username and hashed session tokens', async () => {
+    it('stores nothing beyond the provider subject, a chosen username, rating totals and hashed session tokens', async () => {
       const { rows } = await db.query<{ table_name: string; column_name: string }>(
         `SELECT table_name, column_name FROM information_schema.columns
          WHERE table_schema = 'public' AND table_name IN ('users', 'user_identities', 'user_sessions') ORDER BY table_name, column_name`,
@@ -611,7 +611,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       expect(columns).toEqual({
         user_identities: ['provider', 'subject', 'user_id'],
         user_sessions: ['expires_at', 'token_hash', 'user_id'],
-        users: ['created_at', 'id', 'username'],
+        users: ['created_at', 'id', 'rated_games', 'rating', 'rating_peak', 'username'],
       });
       const { cookie } = await signIn('subject-hash');
       const token = cookie.split('=')[1];
@@ -661,6 +661,110 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       await db.query(`INSERT INTO user_sessions (token_hash, user_id, expires_at) VALUES ('\\x01', '00000000-0000-4000-8000-000000000002', now() - interval '1 minute')`);
       expect(await new AccountStore(db).cleanup()).toEqual({ sessions: 1, accounts: 1 });
       expect((await db.query("SELECT username FROM users WHERE id = '00000000-0000-4000-8000-000000000002'")).rows).toEqual([{ username: 'OldTimer' }]);
+    });
+
+    describe('ratings', () => {
+      type Seat = { id?: string; token: string; side: 'white' | 'black' };
+      const play = async (path: string, init: { cookie?: string; token?: string; body?: unknown; method?: string } = {}) => {
+        const response = await fetch(app.url + path, {
+          method: init.method ?? (init.body === undefined ? 'GET' : 'POST'),
+          headers: {
+            ...(init.cookie ? { cookie: init.cookie } : {}), ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}),
+            ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          },
+          body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        });
+        return { status: response.status, body: await response.json() };
+      };
+      async function profile(subject: string, username: string) {
+        const { cookie } = await signIn(subject);
+        expect((await send(cookie, '/api/auth/username', 'POST', { username })).status).toBe(200);
+        return cookie;
+      }
+      async function openBoard(room: string, host: Seat, guest: Seat, cookies: Map<Seat, string>) {
+        const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
+        const act = (seat: Seat, body: unknown) => play(`${room}/action`, { token: seat.token, cookie: cookies.get(seat), body });
+        expect((await act(host, { type: 'setup', interval: 6 })).status).toBe(200);
+        const { draft } = (await play(room, { token: host.token, cookie: cookies.get(host) })).body;
+        expect((await act(white, { type: 'ban', id: draft[0] })).status).toBe(200);
+        expect((await act(black, { type: 'ban', id: draft[1] })).status).toBe(200);
+        return { white, black };
+      }
+
+      it('rates a finished game between signed-in players with FIDE’s formula and records each change', async () => {
+        const hostCookie = await profile('subject-rated-host', 'Rated_Host');
+        const guestCookie = await profile('subject-rated-guest', 'Rated_Guest');
+        const host: Seat = (await play('/api/rooms', { method: 'POST', cookie: hostCookie })).body;
+        const room = `/api/rooms/${host.id}`;
+        const guest: Seat = (await play(`${room}/join`, { method: 'POST' })).body;
+        const before = (await play(room, { token: guest.token })).body;
+        expect(before).toMatchObject({ rated: false, players: { [host.side]: { username: 'Rated_Host', rating: 1500 } } });
+        expect(before.players[guest.side]).toBeUndefined();
+
+        // The guest signs in before their ban, which links their seat.
+        const { white, black } = await openBoard(room, host, guest, new Map([[host, hostCookie], [guest, guestCookie]]));
+        const names = { white: white === host ? 'Rated_Host' : 'Rated_Guest', black: black === host ? 'Rated_Host' : 'Rated_Guest' };
+        expect((await play(room, { token: guest.token })).body).toMatchObject({ phase: 'playing', rated: true });
+
+        // Requests without a session after the board opens leave the seats linked.
+        const moves: [Seat, number[], number[]][] = [[white, [6, 5], [5, 5]], [black, [1, 4], [3, 4]], [white, [6, 6], [4, 6]], [black, [0, 3], [4, 7]]];
+        for (const [seat, from, to] of moves) expect((await play(`${room}/action`, { token: seat.token, body: { type: 'move', from, to } })).status).toBe(200);
+        const finished = (await play(room, { token: white.token })).body;
+        expect(finished).toMatchObject({ phase: 'over', result: { winner: 'black', reason: 'checkmate' }, rated: true });
+        expect(finished.players).toEqual({
+          white: { username: names.white, rating: 1480 },
+          black: { username: names.black, rating: 1520 },
+        });
+
+        const history = await db.query(
+          `SELECT r.side, u.username, r.score::float AS score, r.opponent_rating, r.expected_score::float AS expected, r.k_factor,
+                  r.rating_before, r.rating_after, r.rated_at IS NOT NULL AS dated
+           FROM rating_history r JOIN users u ON u.id = r.user_id WHERE r.game_id = $1 ORDER BY r.side DESC`,
+          [host.id],
+        );
+        expect(history.rows).toEqual([
+          { side: 'white', username: names.white, score: 0, opponent_rating: 1500, expected: 0.5, k_factor: 40, rating_before: 1500, rating_after: 1480, dated: true },
+          { side: 'black', username: names.black, score: 1, opponent_rating: 1500, expected: 0.5, k_factor: 40, rating_before: 1500, rating_after: 1520, dated: true },
+        ]);
+        const totals = await db.query("SELECT username, rating, rating_peak, rated_games FROM users WHERE username IN ('Rated_Host', 'Rated_Guest') ORDER BY rating");
+        expect(totals.rows).toEqual([
+          { username: names.white, rating: 1480, rating_peak: 1500, rated_games: 1 },
+          { username: names.black, rating: 1520, rating_peak: 1520, rated_games: 1 },
+        ]);
+
+        // Deleting an account removes its rating history; the opponent keeps theirs.
+        expect((await send(guestCookie, '/api/auth/account', 'DELETE')).status).toBe(200);
+        expect((await db.query('SELECT side FROM rating_history WHERE game_id = $1', [host.id])).rows).toEqual([{ side: host.side }]);
+        expect(Object.keys((await play(room, { token: host.token })).body.players)).toEqual([host.side]);
+      });
+
+      it('follows sign-in until the board opens and leaves same-profile and unplayed games unrated', async () => {
+        const first = await profile('subject-casual-1', 'Casual_One');
+        const second = await profile('subject-casual-2', 'Casual_Two');
+        const solo: Seat = (await play('/api/rooms', { method: 'POST', cookie: first })).body;
+        const twin: Seat = (await play(`/api/rooms/${solo.id}/join`, { method: 'POST', cookie: first })).body;
+        expect((await play(`/api/rooms/${solo.id}`, { token: twin.token, cookie: first })).body).toMatchObject({
+          rated: false, players: { white: { username: 'Casual_One' }, black: { username: 'Casual_One' } },
+        });
+
+        const host: Seat = (await play('/api/rooms', { method: 'POST', cookie: first })).body;
+        const room = `/api/rooms/${host.id}`;
+        const guest: Seat = (await play(`${room}/join`, { method: 'POST', cookie: second })).body;
+        expect((await play(room, { token: guest.token, cookie: second })).body.rated).toBe(true);
+        const signedOut = (await play(room, { token: guest.token })).body;
+        expect(signedOut.rated).toBe(false);
+        expect(signedOut.players[guest.side]).toBeUndefined();
+        expect((await play(room, { token: guest.token, cookie: second })).body.rated).toBe(true);
+
+        const { white } = await openBoard(room, host, guest, new Map([[host, first], [guest, second]]));
+        expect((await play(`${room}/action`, { token: white.token, body: { type: 'concede' } })).status).toBe(200);
+        const over = (await play(room, { token: host.token })).body;
+        expect(over).toMatchObject({ phase: 'over', result: { winner: 'black', reason: 'concession' }, rated: false });
+        expect(over.players).toEqual({ [host.side]: { username: 'Casual_One', rating: 1500 }, [guest.side]: { username: 'Casual_Two', rating: 1500 } });
+        expect((await db.query('SELECT 1 FROM rating_history WHERE game_id = $1', [host.id])).rowCount).toBe(0);
+        const totals = await db.query("SELECT rating, rated_games FROM users WHERE username IN ('Casual_One', 'Casual_Two')");
+        expect(totals.rows).toEqual([{ rating: 1500, rated_games: 0 }, { rating: 1500, rated_games: 0 }]);
+      });
     });
   });
 });
