@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Match, type MatchEvent } from '../src/online-match';
+import { powers } from '../src/powerups';
 
 function started(interval = 6) {
   const game = new Match();
@@ -10,10 +11,11 @@ function started(interval = 6) {
 }
 
 describe('multiplayer match', () => {
-  it('enforces setup, bans and turns on the server', () => {
+  it.each(['white', 'black'] as const)('enforces setup, bans and turns with a %s host', host => {
     const game = new Match();
-    expect(() => game.act('black', { type: 'setup', interval: 6 })).toThrow();
-    game.act('white', { type: 'setup', interval: 6 });
+    const guest = host === 'white' ? 'black' : 'white';
+    expect(() => game.act(guest, { type: 'setup', interval: 6 }, host)).toThrow();
+    game.act(host, { type: 'setup', interval: 6 }, host);
     expect(() => game.act('black', { type: 'ban', id: game.draft[0] })).toThrow();
     game.act('white', { type: 'ban', id: game.draft[0] });
     expect(() => game.act('black', { type: 'ban', id: game.draft[0] })).toThrow();
@@ -63,6 +65,21 @@ describe('multiplayer match', () => {
     expect(game.view('black').board[7][0]).toBeNull();
   });
 
+  it('lets a bishop capture one square straight with Detour, then consumes the ability', () => {
+    const game = started();
+    game.board[4][4] = { side: 'white', type: 'bishop' };
+    game.board[4][5] = { side: 'black', type: 'pawn' };
+    expect(game.view('white').options['4,4']).not.toContainEqual([4, 5]);
+    game.phase = 'choice';
+    game.offered = ['detour'];
+    game.act('white', { type: 'power', id: 'detour', target: '4,4' });
+    expect(game.view('white').options['4,4']).toContainEqual([4, 5]);
+    expect(game.view('white').options['4,4']).not.toContainEqual([2, 4]);
+    const [event] = game.act('white', { type: 'move', from: [4, 4], to: [4, 5] });
+    expect(event).toMatchObject({ capture: { type: 'pawn', square: [4, 5] } });
+    expect(game.board[4][5]).toEqual({ side: 'white', type: 'bishop' });
+  });
+
   it('counts each seat’s own moves and keeps its perk due through the offer and a reload', () => {
     const game = started(8);
     expect(game.view('white').movesUntilPerk).toBe(8);
@@ -95,6 +112,43 @@ describe('multiplayer match', () => {
     expect(game.view('white').movesUntilPerk).toBeNull();
     game.act('white', { type: 'setup', interval: 10 });
     expect(game.view('black').movesUntilPerk).toBeNull();
+  });
+
+  it('shares used cards across seats and saves unchosen cards for a later offer', () => {
+    const game = Match.fromSnapshot({
+      ...started().toSnapshot(),
+      phase: 'choice',
+      offered: ['recon', 'expand'],
+      banned: ['radar', 'scout'],
+      usedPowers: powers.map(({ id }) => id).filter(id => !['recon', 'expand', 'radar', 'scout'].includes(id)),
+      counts: { white: 6, black: 6 },
+      rewarded: { white: 6, black: 0 },
+    });
+    game.act('white', { type: 'power', id: 'recon' });
+    const restored = Match.fromSnapshot(JSON.parse(JSON.stringify(game.toSnapshot())));
+    const events = restored.act('white', { type: 'move', from: [6, 4], to: [4, 4] });
+    expect(events.at(-1)).toEqual({ type: 'offer', side: 'black', powers: ['expand'] });
+    expect(() => restored.act('black', { type: 'power', id: 'recon' })).toThrow('That action is not available.');
+    restored.act('black', { type: 'power', id: 'expand' });
+    expect(restored.board).toHaveLength(10);
+  });
+
+  it('refills immediately when the only unused card is unplayable, without restoring bans', () => {
+    const game = Match.fromSnapshot({
+      ...started().toSnapshot(),
+      banned: ['recon', 'expand'],
+      usedPowers: powers.map(({ id }) => id).filter(id => !['sub', 'recon', 'expand'].includes(id)),
+      counts: { white: 0, black: 6 },
+    });
+    const events = game.act('white', { type: 'move', from: [6, 4], to: [4, 4] });
+    const view = game.view('black');
+    expect(view).toMatchObject({ phase: 'choice', movesUntilPerk: 0 });
+    expect(events.at(-1)).toEqual({ type: 'offer', side: 'black', powers: view.offered });
+    expect(view.offered).toHaveLength(2);
+    expect(view.offered.some(id => ['sub', 'recon', 'expand'].includes(id))).toBe(false);
+    const id = view.offered[0];
+    game.act('black', { type: 'power', id, target: view.targets[id][0]?.value });
+    expect(game.toSnapshot().usedPowers).toEqual([id]);
   });
 
   it('round-trips a JSON snapshot, including the reveal set, without changing either view', () => {

@@ -45,6 +45,37 @@
           </div>
         </div>
       </div>
+      <section id="pregame" class="pregame" aria-labelledby="pregame-title" hidden>
+        <div id="room-invite" class="room-invite" hidden>
+          <label for="invite-link">Private invite link</label>
+          <div class="invite-controls">
+            <input id="invite-link" readonly>
+            <button type="button" class="power-confirm" id="copy-invite">Copy link</button>
+          </div>
+          <p id="invite-feedback" class="invite-feedback" role="status"></p>
+        </div>
+        <div role="status" aria-atomic="true">
+          <h1 id="pregame-title" tabindex="-1">Game setup</h1>
+          <p id="pregame-detail"></p>
+        </div>
+        <form id="game-setup" hidden>
+          <div class="setup-row">
+            <div class="setup-label">
+              <strong id="interval-label">Power-up frequency</strong>
+              <span id="interval-hint">Completed moves per player</span>
+            </div>
+            <div class="setup-options" role="radiogroup" aria-labelledby="interval-label" aria-describedby="interval-hint">
+              <label><input type="radio" name="power-interval" value="6" checked><span>6</span></label>
+              <label><input type="radio" name="power-interval" value="8"><span>8</span></label>
+              <label><input type="radio" name="power-interval" value="10"><span>10</span></label>
+            </div>
+          </div>
+          <p id="setup-error" role="status"></p>
+          <button type="submit" class="power-confirm" id="setup-start">Save settings</button>
+        </form>
+        <div id="pregame-draft"></div>
+        <a class="text-button room-link pregame-exit" href="/">Back to lobby</a>
+      </section>
       <section class="game" aria-label="Online two-player chess game" hidden>
         <div class="room-status">
           <div role="status" aria-atomic="true">
@@ -55,15 +86,6 @@
         </div>
         <div class="room-tools">
           <p id="next-perk" class="perk-timing" hidden></p>
-          <details class="invite-panel" id="room-invite" hidden>
-            <summary id="invite-label">Invite link</summary>
-            <div class="invite-controls">
-              <label class="sr-only" for="invite-link">Game invite link</label>
-              <input id="invite-link" readonly>
-              <button type="button" class="power-confirm" id="copy-invite">Copy link</button>
-            </div>
-            <p id="invite-feedback" class="invite-feedback" role="status"></p>
-          </details>
         </div>
         <div class="players" role="group" aria-label="Players">
           <div class="player" role="group" aria-labelledby="white-seat">
@@ -88,7 +110,7 @@
 
         <div id="power-resume" class="power-resume" hidden>
           <p id="power-resume-note">Finish your choice before play can continue.</p>
-          <button type="button" class="power-confirm" id="power-resume-button" aria-describedby="power-resume-note"></button>
+          <button type="button" class="power-confirm" id="power-resume-button" aria-describedby="power-resume-note">Resume power choice</button>
         </div>
         <section id="power-target-prompt" class="power-target-prompt" aria-labelledby="power-target-name" hidden>
           <div class="power-target-copy">
@@ -125,10 +147,10 @@
 
         <section class="move-log" aria-labelledby="move-log-title">
           <h2 id="move-log-title">Log</h2>
-          <p id="move-log-empty">No moves yet.</p>
+          <p id="move-log-empty">No moves or power-ups yet.</p>
           <div class="move-log-scroll" id="move-log-scroll" role="region" aria-labelledby="move-log-title" tabindex="0" hidden>
             <table>
-              <thead><tr><th scope="col">#</th><th scope="col">Player</th><th scope="col">Move</th></tr></thead>
+              <thead><tr><th scope="col">#</th><th scope="col">Player</th><th scope="col">Action</th></tr></thead>
               <tbody id="move-log-entries"></tbody>
             </table>
           </div>
@@ -160,20 +182,11 @@
     </form>
   </dialog>
   <dialog id="power-dialog" class="power-dialog" aria-labelledby="power-title" aria-describedby="power-description">
-    <h2 id="power-title"></h2>
+    <h2 id="power-title" tabindex="-1"></h2>
     <p id="power-description"></p>
     <p id="power-error" role="status"></p>
-    <div id="game-setup" class="power-target" hidden>
-      <label for="power-interval">Power-up frequency</label>
-      <select id="power-interval">
-        <option value="6">Every 6 moves per player</option>
-        <option value="8">Every 8 moves per player</option>
-        <option value="10">Every 10 moves per player</option>
-      </select>
-    </div>
     <div id="power-cards" class="power-cards"></div>
     <div class="power-actions">
-      <button type="button" class="power-confirm" id="setup-start" hidden>Continue to bans</button>
       <button type="button" class="power-confirm" id="ban-confirm" hidden disabled>Confirm ban</button>
       <button type="button" class="text-button" id="power-review">Review board</button>
     </div>
@@ -184,7 +197,7 @@
     <div class="field-manual">
       <section>
         <h3>Set up a match</h3>
-        <p>White creates the game and shares the private link. Black joins with that link. White sets the perk frequency, then White and Black each ban one different card.</p>
+        <p>The host shares the private link and sets the perk frequency. Colors are assigned at random. After both players join, White and then Black each ban one card before the board opens.</p>
       </section>
       <section>
         <h3>Move a piece</h3>
@@ -196,7 +209,8 @@
       </section>
       <section>
         <h3>Play a perk</h3>
-        <p>The countdown uses only your completed moves. When it reaches zero, choose one of two perks on your next turn, before making your regular move.</p>
+        <p>The countdown uses only your completed moves. When it reaches zero, choose from up to two perks on your next turn, before making your regular move.</p>
+        <p>Both players share one pool. Used perks stay out of offers until no unused perk can be played. Then the pool refills, except for the two banned perks.</p>
       </section>
     </div>
   </dialog>

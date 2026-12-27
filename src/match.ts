@@ -1,10 +1,11 @@
 import { applyResolvedMove, inCheck, initialBoard, legalMoves, resolveMove, type Board, type Piece, type Side, type Square } from './game';
-import { applyPower, eligiblePowers, finishTurn, hasLegalMove, isPowerDue, powers, sample, type CapturedPawn, type PowerId, type PowerState } from './powerups';
+import { applyPower, finishTurn, hasLegalMove, isPowerDue, powerOfferPool, powers, sample, type CapturedPawn, type PowerId, type PowerState } from './powerups';
 
 type Position = {
   board: Board;
   captured: CapturedPawn[];
   reveal: string[];
+  usedPowers: PowerId[];
   turn: Side;
   moveCounts: Record<Side, number>;
   rewarded: Record<Side, number>;
@@ -41,6 +42,7 @@ function position(match: Match): Position {
     board: match.board,
     captured: match.captured,
     reveal: match.reveal,
+    usedPowers: match.usedPowers,
     turn: match.turn,
     moveCounts: match.moveCounts,
     rewarded: match.rewarded,
@@ -67,7 +69,7 @@ function adjudicate(match: Match, at: string) {
 export function createMatch(interval: number, at: string, random = Math.random): Match {
   if (![6, 8, 10].includes(interval)) throw new Error('Invalid power-up interval');
   const match: Match = {
-    board: initialBoard(), captured: [], reveal: [], turn: 'white',
+    board: initialBoard(), captured: [], reveal: [], usedPowers: [], turn: 'white',
     moveCounts: { white: 0, black: 0 }, rewarded: { white: 0, black: 0 },
     interval, phase: 'ban', draft: sample(powers.map(power => power.id), 5, random),
     banned: [], offered: [], result: null, events: [],
@@ -98,6 +100,7 @@ export function applyMatchAction(current: Match, side: Side, action: MatchAction
     match.board = result.board;
     match.captured = result.captured;
     match.reveal = [...result.reveal];
+    match.usedPowers.push(action.power);
     match.offered = [];
     match.phase = 'playing';
     match.events.push({ type: 'power', at, side, power: action.power, ...(action.target === undefined ? {} : { target: action.target }), message: result.message, position: position(match) });
@@ -127,9 +130,10 @@ export function applyMatchAction(current: Match, side: Side, action: MatchAction
   match.turn = other(side);
   match.events.push({ type: 'move', at, side, requested: [...action.to], from: [...action.from], to: [...destination], capture: applied.capture, rook: applied.rook, position: position(match) });
   if (isPowerDue(match.moveCounts[match.turn], match.interval, match.rewarded[match.turn])) {
+    const { available, refreshed } = powerOfferPool(powerState(match), match.turn, match.banned, match.usedPowers);
+    if (refreshed) match.usedPowers = [];
     match.rewarded[match.turn] = match.moveCounts[match.turn];
-    match.offered = sample(eligiblePowers(powerState(match), match.turn, match.banned), 2, random);
-    if (match.offered.length !== 2) throw new Error('Not enough eligible power-ups to offer a choice');
+    match.offered = sample(available, 2, random);
     match.phase = 'power';
     match.events.push({ type: 'offer', at, side: match.turn, powers: [...match.offered] });
   } else {

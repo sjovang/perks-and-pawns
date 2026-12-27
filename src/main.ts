@@ -1,10 +1,12 @@
 import '../styles.css';
-import { type Board, type Piece, type PieceType, type Side, type Square } from './game';
+import { boardBorder, INITIAL_BOARD_SIZE, pawnStartRow, type Board, type Piece, type PieceType, type Side, type Square } from './game';
 import { isAreaPower, previewPowerArea, radarOptions, reconcilePowerStage, type BoardPowerTarget, type PowerStage } from './power-interaction';
-import { powers, squareName, type PowerId } from './powerups';
+import { powers, squareFile, squareName, squareRank, type PowerId } from './powerups';
 import type { MatchAction } from './online-match';
-import type { ActionResult, ConfirmedMove, GameStore, MoveLogEntry, PlayerView } from '../server/store';
+import type { ActionResult, ConfirmedMove, GameStore, PlayerView } from '../server/store';
 import { canAnimateLanding, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
+
+const svgNamespace = 'http://www.w3.org/2000/svg';
 
 function element<T extends Element>(selector: string): T {
   const result = document.querySelector<T>(selector);
@@ -22,7 +24,7 @@ const precisionButton = element<HTMLButtonElement>('#board-precision');
 const precisionHint = element<HTMLParagraphElement>('#board-precision-hint');
 const moveLayer = element<HTMLDivElement>('#board-move-layer');
 const moveFeedback = element<HTMLParagraphElement>('#board-move-feedback');
-const precisionWidth = 480;
+const precisionSquareWidth = 48;
 const dialog = element<HTMLDialogElement>('#info-dialog');
 const feedbackDialog = element<HTMLDialogElement>('#feedback-dialog');
 const feedbackForm = element<HTMLFormElement>('#feedback-form');
@@ -32,7 +34,10 @@ const feedbackSubmit = element<HTMLButtonElement>('#feedback-submit');
 const powerDialog = element<HTMLDialogElement>('#power-dialog');
 const powerCards = element<HTMLDivElement>('#power-cards');
 const targetPrompt = element<HTMLElement>('#power-target-prompt');
-const setupPanel = element<HTMLDivElement>('#game-setup');
+const pregame = element<HTMLElement>('#pregame');
+const pregameTitle = element<HTMLElement>('#pregame-title');
+const pregameDraft = element<HTMLElement>('#pregame-draft');
+const setupPanel = element<HTMLFormElement>('#game-setup');
 const lobby = element<HTMLElement>('#lobby');
 const game = element<HTMLElement>('.game');
 const statusHeading = element<HTMLHeadingElement>('#game-status');
@@ -41,11 +46,12 @@ const notices = element<HTMLElement>('#room-notices');
 const recoveryPanel = element<HTMLElement>('#room-recovery');
 const retryButton = element<HTMLButtonElement>('#retry-room');
 const createButton = element<HTMLButtonElement>('#create-game');
-const invitePanel = element<HTMLDetailsElement>('#room-invite');
+const invitePanel = element<HTMLElement>('#room-invite');
 const inviteLink = element<HTMLInputElement>('#invite-link');
 const inviteFeedback = element<HTMLElement>('#invite-feedback');
-const setupInterval = element<HTMLSelectElement>('#power-interval');
+const intervalOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="power-interval"]')];
 const setupStart = element<HTMLButtonElement>('#setup-start');
+const powerReview = element<HTMLButtonElement>('#power-review');
 const banConfirm = element<HTMLButtonElement>('#ban-confirm');
 const powerResume = element<HTMLDivElement>('#power-resume');
 const powerResumeButton = element<HTMLButtonElement>('#power-resume-button');
@@ -156,21 +162,12 @@ function setPowerHeading(title: string, description: string) {
   element<HTMLElement>('#power-description').textContent = description;
 }
 
-const resumeLabels = { setup: 'Resume game setup', ban: 'Resume power ban', choice: 'Resume power choice' };
-
 function renderPowerChoice(stage: PowerStage) {
-  const setup = stage.kind === 'setup';
   const banning = stage.kind === 'ban';
-  setupPanel.hidden = setupStart.hidden = !setup;
   banConfirm.hidden = !banning;
-  powerCards.hidden = setup;
+  powerReview.hidden = banning;
   powerCards.dataset.kind = stage.kind;
   powerCards.replaceChildren();
-  if (setup) {
-    setPowerHeading('Set up your game', 'Choose how often each player receives a power-up. Then each player bans a card.');
-    setupInterval.value = String(interval);
-    return;
-  }
   setPowerHeading(banning ? `${banned.length === 0 ? 'White' : 'Black'}: ban a power` : `${turn === 'white' ? 'White' : 'Black'}: choose a power`,
     banning ? 'Compare the five powers, then confirm one to remove from this game.' : 'Choose one power to use before making your regular move.');
   for (const id of banning ? draft : offered) {
@@ -180,6 +177,12 @@ function renderPowerChoice(stage: PowerStage) {
     button.className = 'power-card';
     button.dataset.power = id;
     button.disabled = banning && banned.includes(id);
+    const art = document.createElementNS(svgNamespace, 'svg');
+    art.classList.add('power-card-art');
+    art.setAttribute('aria-hidden', 'true');
+    const illustration = document.createElementNS(svgNamespace, 'use');
+    illustration.setAttribute('href', `/power-art.svg#${id}`);
+    art.append(illustration);
     const heading = document.createElement('span');
     heading.className = 'power-card-heading';
     const title = document.createElement('strong');
@@ -197,7 +200,7 @@ function renderPowerChoice(stage: PowerStage) {
     }
     const description = document.createElement('span');
     description.textContent = power.description;
-    button.append(heading, description);
+    button.append(art, heading, description);
     button.addEventListener('click', () => {
       if (powerStage !== stage || stage.mode !== 'dialog' || stage.pending || sending) return;
       if (banning) {
@@ -226,12 +229,12 @@ function updatePowerControls() {
   const previewing = targeting && isAreaPower(pendingPower);
   const error = stage?.error ?? '';
   powerResume.hidden = stage?.mode !== 'review';
-  if (stage) powerResumeButton.textContent = resumeLabels[stage.kind];
   targetPrompt.hidden = !targeting;
   powerActivation.hidden = !previewing;
-  setupInterval.disabled = pending;
-  setupStart.textContent = pending && stage?.kind === 'setup' ? 'Saving setup…' : 'Continue to bans';
+  for (const option of intervalOptions) option.disabled = pending;
+  setupStart.textContent = pending && stage?.kind === 'setup' ? 'Saving settings…' : 'Save settings';
   setPowerButtonPending(setupStart, pending);
+  setText(element('#setup-error'), stage?.kind === 'setup' ? error : '');
   banConfirm.disabled = !stage?.ban;
   banConfirm.textContent = pending && stage?.kind === 'ban' ? 'Confirming…' : 'Confirm ban';
   setPowerButtonPending(banConfirm, pending);
@@ -256,20 +259,26 @@ function updatePowerControls() {
 }
 
 function openPowerChoice(returnTo?: PowerId) {
-  if (!powerStage) return;
+  if (!powerStage || powerStage.kind === 'setup') return;
   powerStage.mode = 'dialog';
   updatePowerControls();
-  if (!powerDialog.open) powerDialog.showModal();
-  if (powerStage.kind === 'setup') (setupInterval.disabled ? setupStart : setupInterval).focus();
-  else {
-    const id = returnTo ?? powerStage.ban;
-    const card = id ? powerCards.querySelector<HTMLButtonElement>(`[data-power="${id}"]:not(:disabled)`) : null;
-    (card ?? powerCards.querySelector<HTMLButtonElement>('button:not(:disabled)'))?.focus();
+  if (!powerDialog.open) {
+    if (powerStage.kind === 'ban') {
+      pregameDraft.append(powerDialog);
+      powerDialog.show();
+      element<HTMLElement>('#power-title').focus();
+      return;
+    }
+    document.body.append(powerDialog);
+    powerDialog.showModal();
   }
+  const id = returnTo ?? powerStage.ban;
+  const card = id ? powerCards.querySelector<HTMLButtonElement>(`[data-power="${id}"]:not(:disabled)`) : null;
+  (card ?? powerCards.querySelector<HTMLButtonElement>('button:not(:disabled)'))?.focus();
 }
 
 function reviewBoard() {
-  if (powerStage?.mode !== 'dialog' || !powerDialog.open) return;
+  if (powerStage?.kind !== 'choice' || powerStage.mode !== 'dialog' || !powerDialog.open) return;
   powerStage.mode = 'review';
   powerDialog.close();
   updatePowerControls();
@@ -290,7 +299,7 @@ function syncPowerPhase(next: PlayerView) {
   if (powerStage === previous) return false;
   if (powerDialog.open) powerDialog.close();
   resetPowerTarget();
-  if (powerStage) renderPowerChoice(powerStage);
+  if (powerStage && powerStage.kind !== 'setup') renderPowerChoice(powerStage);
   updatePowerControls();
   return !!powerStage;
 }
@@ -331,6 +340,9 @@ const targetInstructions: Partial<Record<PowerId, string>> = {
   leap: 'Choose one of your highlighted knights.',
   march: 'Choose one of your highlighted rooks.',
   shift: 'Choose one of your highlighted rooks.',
+  crossroads: 'Choose where the rank and file cross to preview the reveal. Then activate Crossroads.',
+  'field-promotion': "Choose one of your pawns on the opponent's half to turn it into a knight.",
+  detour: 'Choose one of your highlighted bishops.',
 };
 
 function beginPowerTarget(id: PowerId, choices: BoardPowerTarget[]) {
@@ -391,7 +403,9 @@ function selectPowerTarget(value: string) {
   const count = previewPowerArea(pendingPower, board.length, choice, targetChoices).size;
   const label = pendingPower === 'radar'
     ? `${radarOptions(targetChoices, remote.side).find(option => option.value === value)!.label} quadrant`
-    : `${count} squares around ${squareName(board.length, ...choice.square)}`;
+    : pendingPower === 'crossroads'
+      ? `file ${squareFile(board.length, choice.square[1])} and rank ${squareRank(board.length, choice.square[0])} (${count} squares)`
+      : `${count} squares around ${squareName(board.length, ...choice.square)}`;
   element<HTMLElement>('#power-target-selection').textContent = `Preview: ${label}.`;
   updatePowerControls();
   highlightPowerArea();
@@ -413,16 +427,6 @@ function roomStatus(view: PlayerView): [heading: string, detail: string] {
     if (!result) return ['Game over', ''];
     return [result.winner ? `${sideName(result.winner)} wins` : 'Draw', result.reason === 'checkmate' ? 'By checkmate.' : 'By stalemate.'];
   }
-  if (!view.joined) return ['Waiting for Black to join', 'Send a friend the private invite link.'];
-  if (view.phase === 'setup') return view.side === 'white'
-    ? ['Set the perk frequency', 'Black has joined. The ban draft is next.']
-    : ['Waiting for White to set the perk frequency', 'Then each player bans one card.'];
-  if (view.phase === 'ban') {
-    const banning = view.banned.length ? 'black' : 'white';
-    return view.side === banning
-      ? ['Ban a perk', 'Remove one card from this match.']
-      : [`Waiting for ${sideName(banning)} to ban a perk`, banning === 'white' ? 'You’ll ban one next.' : 'White moves first after the bans.'];
-  }
   if (view.phase === 'choice') return ownTurn
     ? [phase === 'target' ? 'Pick a target for your perk' : 'Choose a perk', view.checked ? 'Your king is in check. Perks come before your move.' : 'Use it before your regular move.']
     : [`${opponent} is choosing a perk`, 'Their regular move comes next.'];
@@ -441,9 +445,7 @@ function renderRoomStatus(view: PlayerView) {
   perk.hidden = moves === null;
   setText(perk, moves === null ? '' : moves > 0 ? `Your next perk · ${moves} ${moves === 1 ? 'move' : 'moves'} left`
     : view.phase === 'choice' && view.side === view.turn ? 'Your perk is ready' : 'Your perk is due next turn');
-  setText(element('#power-summary'), view.phase === 'setup'
-    ? 'White sets the frequency, then each player bans one card.'
-    : `Each player bans one card. A perk is due every ${view.interval} completed moves per player.`);
+  setText(element('#power-summary'), `Each player bans one card. A perk is due every ${view.interval} completed moves per player.`);
 
   for (const side of ['white', 'black'] as const) {
     const own = side === view.side;
@@ -457,14 +459,22 @@ function renderRoomStatus(view: PlayerView) {
     setText(indicator, !own && !view.joined ? 'Seat open' : offline ? 'Disconnected' : checked ? 'In check' : active ? 'To move' : '');
   }
 
-  if (game.dataset.joined !== String(view.joined) && view.side === 'white') {
-    if (view.joined && invitePanel.contains(document.activeElement)) element<HTMLElement>('#invite-label').focus();
-    invitePanel.open = !view.joined;
-    setText(inviteFeedback, '');
-  }
   game.dataset.joined = String(view.joined);
-  invitePanel.hidden = view.side !== 'white';
-  setText(element('#invite-label'), view.joined ? 'Invite link' : 'Invite a friend');
+}
+
+function renderPregame(view: PlayerView) {
+  const setup = powerStage?.kind === 'setup';
+  const banning = view.banned.length ? 'black' : 'white';
+  invitePanel.hidden = !view.host;
+  setupPanel.hidden = !setup;
+  setText(pregameTitle, setup ? 'Game setup' : !view.joined ? 'Waiting for your opponent'
+    : view.phase === 'setup' ? 'Waiting for the host'
+    : powerStage?.kind === 'ban' ? 'Power-up draft' : `Waiting for ${sideName(banning)} to ban a power`);
+  setText(element('#pregame-detail'), setup
+    ? `You’re ${sideName(view.side)}. ${view.joined ? 'Your opponent has joined.' : 'You can save settings before your opponent joins.'}`
+    : !view.joined ? 'Settings saved. The ban draft starts when your opponent joins.'
+    : view.phase === 'setup' ? `You’re ${sideName(view.side)}. The ban draft follows game setup.`
+    : `You’re ${sideName(view.side)}. White moves first after both bans.`);
 }
 
 function render() {
@@ -488,19 +498,20 @@ function render() {
   cancelLanding?.();
   if (!boardFocus || renderedSide !== remote.side) {
     const first = orientedIndex(0, size, remote.side);
-    const pawnRank = orientedIndex(size === 10 ? 7 : 6, size, remote.side);
-    boardFocus = [pawnRank, orientedIndex(size === 10 ? 1 : 0, size, remote.side)];
+    const pawnRank = pawnStartRow(size, remote.side);
+    boardFocus = [pawnRank, orientedIndex(boardBorder(size), size, remote.side)];
     if (board[pawnRank][boardFocus[1]]?.side !== remote.side) boardFocus = [first, first];
   } else if (renderedSize !== size) {
     boardFocus = resizeBoardFocus(boardFocus, renderedSize, size);
   }
   if (renderedSize !== size || renderedSide !== remote.side) {
     boardFrame.style.setProperty('--board-size', String(size));
+    boardFrame.style.setProperty('--precision-width', `${size * precisionSquareWidth}px`);
     boardElement.setAttribute('aria-rowcount', String(size));
     boardElement.setAttribute('aria-colcount', String(size));
     const axis = Array.from({ length: size }, (_, index) => orientedIndex(index, size, remote!.side));
-    boardRanks.replaceChildren(...axis.map(r => Object.assign(document.createElement('span'), { textContent: String(size - r) })));
-    boardFiles.replaceChildren(...axis.map(c => Object.assign(document.createElement('span'), { textContent: squareName(size, 0, c)[0] })));
+    boardRanks.replaceChildren(...axis.map(r => Object.assign(document.createElement('span'), { textContent: String(squareRank(size, r)) })));
+    boardFiles.replaceChildren(...axis.map(c => Object.assign(document.createElement('span'), { textContent: squareFile(size, c) })));
     renderedSize = size;
     renderedSide = remote.side;
   }
@@ -544,7 +555,7 @@ function render() {
       if (threatensHidden) square.insertAdjacentHTML('beforeend', '<span class="attack-marker" aria-hidden="true" title="Threatening an unseen piece">+</span>');
       if (isAttackTarget) square.insertAdjacentHTML('beforeend', '<span class="hidden-target-marker" aria-hidden="true" title="An unseen piece is threatened here"></span>');
       if (checkedKing) square.insertAdjacentHTML('beforeend', '<span class="check-marker" aria-hidden="true">CHECK</span>');
-      if (isPowerTarget && pendingPower !== 'scout' && pendingPower !== 'radar') square.insertAdjacentHTML('beforeend', '<span class="power-target-marker" aria-hidden="true"></span>');
+      if (isPowerTarget && pendingPower !== 'scout' && pendingPower !== 'crossroads') square.insertAdjacentHTML('beforeend', '<span class="power-target-marker" aria-hidden="true"></span>');
       renderPieceBadges(square, pieceBadges(piece, remote.side), r, c);
       row.append(square);
     }
@@ -693,7 +704,7 @@ function setPrecision(enabled: boolean) {
 
 function updatePrecision() {
   const width = boardViewport.clientWidth;
-  boardTools.hidden = renderedSize !== 10 || width === 0 || width >= precisionWidth;
+  boardTools.hidden = renderedSize <= INITIAL_BOARD_SIZE || width === 0 || width >= renderedSize * precisionSquareWidth;
   if (boardTools.hidden && precisionButton.getAttribute('aria-pressed') === 'true') setPrecision(false);
 }
 
@@ -734,7 +745,6 @@ function cancelDrag() {
   if (boardElement.hasPointerCapture(current.pointerId)) boardElement.releasePointerCapture(current.pointerId);
 }
 
-boardViewport.style.setProperty('--precision-width', `${precisionWidth}px`);
 precisionButton.addEventListener('click', () => setPrecision(!boardViewport.classList.contains('precision')));
 let viewportWidth = boardViewport.clientWidth;
 new ResizeObserver(() => {
@@ -889,9 +899,11 @@ feedbackForm.addEventListener('submit', event => {
     }
   })();
 });
-setupStart.addEventListener('click', () => {
-  if (powerStage?.kind !== 'setup' || powerStage.mode !== 'dialog') return;
-  void submitPowerAction({ type: 'setup', interval: Number(setupInterval.value) });
+setupPanel.addEventListener('submit', event => {
+  event.preventDefault();
+  if (powerStage?.kind !== 'setup') return;
+  const choice = intervalOptions.find(option => option.checked);
+  if (choice) void submitPowerAction({ type: 'setup', interval: Number(choice.value) });
 });
 banConfirm.addEventListener('click', () => {
   if (powerStage?.kind !== 'ban' || powerStage.mode !== 'dialog' || !powerStage.ban) return;
@@ -910,7 +922,7 @@ element<HTMLButtonElement>('#power-back').addEventListener('click', () => {
   render();
   openPowerChoice(previous);
 });
-element<HTMLButtonElement>('#power-review').addEventListener('click', reviewBoard);
+powerReview.addEventListener('click', reviewBoard);
 powerResumeButton.addEventListener('click', () => {
   if (powerStage?.mode === 'review') openPowerChoice();
 });
@@ -998,6 +1010,7 @@ function showError(error: unknown) {
     stopPolling();
     clearInteraction();
     game.hidden = true;
+    pregame.hidden = true;
   }
   setText(connectionStatus, '');
   if (powerDialog.open) element('#power-error').after(recoveryPanel);
@@ -1041,28 +1054,44 @@ async function sendAction(action: MatchAction, onError = showError) {
   }
 }
 
-function renderMoveLog(moves: MoveLogEntry[], previousCount: number) {
+function renderMoveLog({ moves, powerUses }: PlayerView, previousMoveCount: number, previousPowerCount: number) {
   const entries = element<HTMLTableSectionElement>('#move-log-entries');
   const newRows = document.createDocumentFragment();
-  for (let index = moves.length - 1; index >= previousCount; index--) {
-    const { side, from, to } = moves[index];
+  function appendRow(side: Side, moveNumber?: number) {
     const row = document.createElement('tr');
-    const number = document.createElement('th');
-    number.scope = 'row';
-    number.textContent = String(index + 1);
-    row.append(number);
-    row.insertCell().textContent = side === 'white' ? 'White' : 'Black';
-    const description = row.insertCell();
+    if (moveNumber === undefined) row.insertCell();
+    else {
+      const number = document.createElement('th');
+      number.scope = 'row';
+      number.textContent = String(moveNumber);
+      row.append(number);
+    }
+    row.insertCell().textContent = sideName(side);
+    newRows.append(row);
+    return row.insertCell();
+  }
+
+  let powerIndex = powerUses.length - 1;
+  for (let moveNumber = moves.length; moveNumber >= previousMoveCount; moveNumber--) {
+    while (powerIndex >= previousPowerCount && powerUses[powerIndex].afterMove === moveNumber) {
+      const { side, power } = powerUses[powerIndex--];
+      const description = appendRow(side);
+      description.className = 'power-log-entry';
+      description.textContent = `Power-up: ${powers.find(({ id }) => id === power)!.name}`;
+    }
+    if (moveNumber === previousMoveCount) break;
+    const { side, from, to } = moves[moveNumber - 1];
+    const description = appendRow(side, moveNumber);
     if (from || to) description.textContent = `${from ?? 'Hidden'} → ${to ?? 'Hidden'}`;
     else {
       description.className = 'hidden-move';
       description.textContent = 'Hidden by fog';
     }
-    newRows.append(row);
   }
   entries.prepend(newRows);
-  element<HTMLElement>('#move-log-empty').hidden = moves.length > 0;
-  element<HTMLElement>('#move-log-scroll').hidden = moves.length === 0;
+  const hasEntries = moves.length + powerUses.length > 0;
+  element<HTMLElement>('#move-log-empty').hidden = hasEntries;
+  element<HTMLElement>('#move-log-scroll').hidden = !hasEntries;
 }
 
 async function refresh(force = false) {
@@ -1071,14 +1100,20 @@ async function refresh(force = false) {
   try {
     const next = await request<PlayerView>(`/api/rooms/${roomId}`);
     const previousMoveCount = remote?.moves.length ?? 0;
-    if (generation !== requestGeneration || next.moves.length < previousMoveCount) return;
+    const previousPowerCount = remote?.powerUses.length ?? 0;
+    if (generation !== requestGeneration || next.moves.length < previousMoveCount || next.powerUses.length < previousPowerCount) return;
     const changed = !remote || JSON.stringify(next) !== JSON.stringify(remote);
-    if (next.moves.length !== previousMoveCount) renderMoveLog(next.moves, previousMoveCount);
+    if (next.moves.length !== previousMoveCount || next.powerUses.length !== previousPowerCount) {
+      renderMoveLog(next, previousMoveCount, previousPowerCount);
+    }
     remote = next;
     if (next.phase === 'over') stopPolling();
     setText(connectionStatus, '');
     if (roomIssue?.operation === 'view' || roomIssue?.operation === 'join' || (force && roomIssue?.operation === 'action')) clearRoomIssue();
-    game.hidden = false;
+    const wasPregame = !pregame.hidden;
+    const isPregame = !next.joined || next.phase === 'setup' || next.phase === 'ban';
+    pregame.hidden = !isPregame;
+    game.hidden = isPregame;
     if (!changed) return;
     board = next.board;
     turn = next.turn;
@@ -1092,6 +1127,15 @@ async function refresh(force = false) {
     const previousPowerStage = powerStage;
     const resumeFocused = document.activeElement === powerResumeButton;
     const enteringPowerStage = syncPowerPhase(next);
+    if (isPregame) {
+      if (enteringPowerStage && powerStage?.kind === 'setup') {
+        for (const option of intervalOptions) option.checked = Number(option.value) === next.interval;
+      }
+      renderPregame(next);
+      if (enteringPowerStage && powerStage?.kind === 'ban') openPowerChoice();
+      else if ((!wasPregame || previousPowerStage && !powerStage) && document.activeElement === document.body) pregameTitle.focus();
+      return;
+    }
     render();
     if (enteringPowerStage) openPowerChoice();
     else if (phase === 'target') highlightPowerArea(document.activeElement);
@@ -1100,7 +1144,7 @@ async function refresh(force = false) {
       const [r, c] = firstMove ? firstMove.split(',').map(Number)
         : next.side === 'white' ? [board.length - 1, 0] : [0, board.length - 1];
       focusSquare(r, c);
-    }
+    } else if (wasPregame && document.activeElement === document.body) statusHeading.focus();
   } catch (error) {
     if (generation === requestGeneration) showError(error);
   }
@@ -1133,7 +1177,7 @@ async function start() {
     inviteLink.value = invite.href;
     setText(connectionStatus, 'Opening the game…');
     await refresh();
-    if (remote && remote.phase !== 'over' && !game.hidden && polling === undefined) polling = window.setInterval(() => { void refresh(); }, 1500);
+    if (remote && remote.phase !== 'over' && (!game.hidden || !pregame.hidden) && polling === undefined) polling = window.setInterval(() => { void refresh(); }, 1500);
   } catch (error) {
     showError(error);
   } finally {

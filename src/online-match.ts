@@ -1,5 +1,5 @@
 import { applyResolvedMove, type Piece, hiddenAttacks, hiddenAttackTargets, hiddenThreats, inCheck, initialBoard, legalMoves, moveOptions, resolveMove, visibleSquares, type Board, type Side, type Square } from './game';
-import { applyPower, boardTargets, eligiblePowers, finishTurn, hasLegalMove, isPowerDue, powers, sample, squareName, type CapturedPawn, type PowerId, type PowerState } from './powerups';
+import { applyPower, boardTargets, finishTurn, hasLegalMove, isPowerDue, powerOfferPool, powers, sample, squareName, type CapturedPawn, type PowerId, type PowerState } from './powerups';
 
 type Phase = 'setup' | 'ban' | 'choice' | 'playing' | 'over';
 export type MatchResult = { winner: Side | null; reason: 'checkmate' | 'stalemate' };
@@ -20,6 +20,7 @@ export type MatchSnapshot = {
   version: typeof SNAPSHOT_VERSION;
   board: Board; turn: Side; phase: Phase; interval: number; captured: CapturedPawn[]; reveal: string[];
   banned: PowerId[]; draft: PowerId[]; offered: PowerId[];
+  usedPowers?: PowerId[];
   counts: Record<Side, number>; rewarded: Record<Side, number>;
   notice: string; noticeSide: Side | null; lastMove: Square[]; result: MatchResult | null;
 };
@@ -45,18 +46,26 @@ export class Match {
   noticeSide: Side | null = null;
   lastMove: Square[] = [];
   result: MatchResult | null = null;
+  private usedPowers: PowerId[] = [];
   private events: MatchEvent[] = [];
 
-  static fromSnapshot(snapshot: MatchSnapshot): Match {
+  static fromSnapshot(snapshot: MatchSnapshot, powerHistory: readonly PowerId[] = []): Match {
     if (snapshot?.version !== SNAPSHOT_VERSION) throw new Error(`Unsupported match snapshot version: ${String(snapshot?.version)}`);
     const match = new Match();
     const copy = structuredClone(snapshot);
     Object.assign(match, {
       board: copy.board, turn: copy.turn, phase: copy.phase, interval: copy.interval, captured: copy.captured,
       reveal: new Set(copy.reveal), banned: copy.banned, draft: copy.draft, offered: copy.offered,
+      usedPowers: copy.usedPowers ?? [...new Set(powerHistory)],
       counts: copy.counts, rewarded: copy.rewarded, notice: copy.notice, noticeSide: copy.noticeSide,
       lastMove: copy.lastMove, result: copy.result,
     });
+    if (copy.usedPowers === undefined && match.phase === 'choice') {
+      // Older snapshots can still have a pending offer that contains used cards.
+      const available = match.refreshOfferPool();
+      const valid = match.offered.filter(id => available.includes(id));
+      match.offered = [...new Set([...valid, ...available])].slice(0, 2);
+    }
     return match;
   }
 
@@ -64,6 +73,7 @@ export class Match {
     return structuredClone({
       version: SNAPSHOT_VERSION, board: this.board, turn: this.turn, phase: this.phase, interval: this.interval,
       captured: this.captured, reveal: [...this.reveal], banned: this.banned, draft: this.draft, offered: this.offered,
+      usedPowers: this.usedPowers,
       counts: this.counts, rewarded: this.rewarded, notice: this.notice, noticeSide: this.noticeSide,
       lastMove: this.lastMove, result: this.result,
     });
@@ -71,6 +81,12 @@ export class Match {
 
   private powerState(): PowerState {
     return { board: this.board, captured: this.captured, reveal: this.reveal, message: '' };
+  }
+
+  private refreshOfferPool(): PowerId[] {
+    const { available, refreshed } = powerOfferPool(this.powerState(), this.turn, this.banned, this.usedPowers);
+    if (refreshed) this.usedPowers = [];
+    return available;
   }
 
   private adjudicate() {
@@ -87,11 +103,11 @@ export class Match {
   }
 
   /** Applies an action and returns the events it produced. Throws without changing state when rejected. */
-  act(side: Side, action: MatchAction): MatchEvent[] {
+  act(side: Side, action: MatchAction, host: Side = 'white'): MatchEvent[] {
     const before = this.toSnapshot();
     this.events = [];
     try {
-      this.apply(side, action);
+      this.apply(side, action, host);
     } catch (error) {
       Object.assign(this, Match.fromSnapshot(before));
       this.events = [];
@@ -102,8 +118,8 @@ export class Match {
     return events;
   }
 
-  private apply(side: Side, action: MatchAction) {
-    if (action?.type === 'setup' && this.phase === 'setup' && side === 'white' && [6, 8, 10].includes(action.interval)) {
+  private apply(side: Side, action: MatchAction, host: Side) {
+    if (action?.type === 'setup' && this.phase === 'setup' && side === host && [6, 8, 10].includes(action.interval)) {
       this.interval = action.interval;
       this.draft = sample(powers.map(power => power.id), 5);
       this.phase = 'ban';
@@ -119,12 +135,14 @@ export class Match {
     if (side !== this.turn) throw new Error('It is not your turn.');
     if (action.type === 'power' && this.phase === 'choice' && this.offered.includes(action.id)) {
       const result = applyPower(this.powerState(), side, action.id, action.target);
+      this.usedPowers.push(action.id);
       this.board = result.board;
       this.captured = result.captured;
       this.reveal = result.reveal;
       this.notice = result.message;
       this.noticeSide = side;
       this.lastMove = [];
+      this.offered = [];
       this.phase = 'playing';
       this.events.push({ type: 'power', side, power: action.id, ...(action.target === undefined ? {} : { target: String(action.target) }), message: result.message });
       this.adjudicate();
@@ -160,7 +178,7 @@ export class Match {
       const ended = this.adjudicate();
       if (!ended && isPowerDue(this.counts[this.turn], this.interval, this.rewarded[this.turn])) {
         this.rewarded[this.turn] = this.counts[this.turn];
-        this.offered = sample(eligiblePowers(this.powerState(), this.turn, this.banned), 2);
+        this.offered = sample(this.refreshOfferPool(), 2);
         this.phase = 'choice';
         this.events.push({ type: 'offer', side: this.turn, powers: [...this.offered] });
       }

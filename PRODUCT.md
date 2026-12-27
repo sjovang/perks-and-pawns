@@ -20,7 +20,7 @@ Roguelike elements disrupt the chess game every N moves, combining familiar piec
 
 ## Operating Context
 
-Players connect to the same server in separate browsers. The interface presents an 8 x 8 board that may expand to 10 x 10, player turns, fog visibility, new-game controls, and power-play choices.
+Players connect to the same server in separate browsers. The interface presents a board that starts at 8 x 8 and can grow by a one-square border each time the expansion power is used, player turns, fog visibility, new-game controls, and power-play choices.
 
 ## Capabilities and Constraints
 

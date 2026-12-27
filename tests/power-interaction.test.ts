@@ -4,7 +4,7 @@ import { previewPowerArea, radarOptions, reconcilePowerStage } from '../src/powe
 import { applyPower, boardTargets } from '../src/powerups';
 
 type StageView = Parameters<typeof reconcilePowerStage>[2];
-const setup: StageView = { phase: 'setup', joined: true, side: 'white', turn: 'white', moves: [], banned: [] };
+const setup: StageView = { phase: 'setup', host: true, joined: true, side: 'white', turn: 'white', moves: [], banned: [] };
 
 describe('required power stages', () => {
   it('preserves a deferred ban, including selection and error, on a presence refresh', () => {
@@ -20,11 +20,11 @@ describe('required power stages', () => {
   });
 
   it('opens a new required stage only for the acting seat', () => {
-    expect(reconcilePowerStage(null, 'room', { ...setup, joined: false })).toBeNull();
-    expect(reconcilePowerStage(null, 'room', { ...setup, side: 'black' })).toBeNull();
-    const setupStage = reconcilePowerStage(null, 'room', setup)!;
-    setupStage.mode = 'review';
+    expect(reconcilePowerStage(null, 'room', { ...setup, side: 'black', joined: false })).toMatchObject({ kind: 'setup' });
+    expect(reconcilePowerStage(null, 'room', { ...setup, host: false })).toBeNull();
+    const setupStage = reconcilePowerStage(null, 'room', setup);
     const ban: StageView = { ...setup, phase: 'ban' };
+    expect(reconcilePowerStage(null, 'room', { ...ban, joined: false })).toBeNull();
     expect(reconcilePowerStage(setupStage, 'room', ban)).toMatchObject({ kind: 'ban', mode: 'dialog', ban: null });
     expect(reconcilePowerStage(null, 'room', { ...ban, side: 'black' })).toBeNull();
     expect(reconcilePowerStage(null, 'room', { ...ban, side: 'black', banned: ['scout'] })).toMatchObject({ kind: 'ban', mode: 'dialog' });
@@ -52,6 +52,7 @@ describe('power previews', () => {
     { id: 'scout', square: [0, 0], size: 8, count: 4 },
     { id: 'watch', square: [4, 4], size: 8, count: 25 },
     { id: 'watch', square: [9, 8], size: 10, count: 12 },
+    { id: 'crossroads', square: [11, 10], size: 12, count: 23 },
   ] as const)('matches the server reveal for $id at $square on a $size×$size board', ({ id, size, square, count }) => {
     const match = state(size);
     match.board[square[0]][square[1]] = { side: 'white', type: 'pawn' };
@@ -60,6 +61,9 @@ describe('power previews', () => {
     const shown = previewPowerArea(id, size, choice, choices);
     expect(shown.size).toBe(count);
     expect(shown).toEqual(applyPower(match, 'white', id, choice.value).reveal);
+    if (id === 'crossroads') {
+      expect([...shown].every(key => key.startsWith(`${square[0]},`) || key.endsWith(`,${square[1]}`))).toBe(true);
+    }
     expect(match.reveal.size).toBe(0);
   });
 

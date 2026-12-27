@@ -1,9 +1,9 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { latestSchemaVersion } from './db';
 import { Match, type MatchAction, type MatchEvent, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
-import type { Side } from '../src/game';
-import { squareName } from '../src/powerups';
+import { INITIAL_BOARD_SIZE, type Side } from '../src/game';
+import { squareName, type PowerId } from '../src/powerups';
 
 export class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -24,18 +24,21 @@ const digest = (token: string) => createHash('sha256').update(token).digest();
 type EventRow = { type: string; side?: Side | null } & Record<string, unknown>;
 
 export type MoveLogEntry = { side: Side; from: string | null; to: string | null };
-export type PlayerView = MatchView & { joined: boolean; online: boolean; moves: MoveLogEntry[] };
+export type PowerLogEntry = { side: Side; power: PowerId; afterMove: number };
+export type PlayerView = MatchView & { host: boolean; joined: boolean; online: boolean; moves: MoveLogEntry[]; powerUses: PowerLogEntry[] };
 export type ConfirmedMove = Pick<MoveEvent, 'from' | 'to'> & { boardSize: number };
 export type ActionResult = { ok: true; move?: ConfirmedMove };
 
-type HistoryEvent = MoveEvent | { type: 'power'; power: 'expand' };
+type HistoryEvent = Extract<MatchEvent, { type: 'move' | 'power' }>;
 
-function moveLog(events: HistoryEvent[], side: Side): MoveLogEntry[] {
+function gameLog(events: HistoryEvent[], side: Side) {
   const moves: MoveLogEntry[] = [];
-  let boardSize = 8;
+  const powerUses: PowerLogEntry[] = [];
+  let boardSize = INITIAL_BOARD_SIZE;
   for (const event of events) {
     if (event.type === 'power') {
-      boardSize = 10;
+      powerUses.push({ side: event.side, power: event.power, afterMove: moves.length });
+      if (event.power === 'expand') boardSize += 2;
       continue;
     }
     const own = event.side === side;
@@ -45,7 +48,7 @@ function moveLog(events: HistoryEvent[], side: Side): MoveLogEntry[] {
       to: own || event.opponentVisibility?.to ? squareName(boardSize, ...event.to) : null,
     });
   }
-  return moves;
+  return { moves, powerUses };
 }
 
 export class GameStore {
@@ -83,56 +86,66 @@ export class GameStore {
 
   async create(): Promise<{ id: string; token: string; side: Side }> {
     const id = newToken(), token = newToken();
+    const side = randomInt(2) === 0 ? 'white' : 'black';
     const match = new Match();
     await this.transaction(async client => {
       await client.query(
         `INSERT INTO games (id, snapshot, snapshot_version, status) VALUES ($1, $2, $3, 'active')`,
         [id, JSON.stringify(match.toSnapshot()), match.toSnapshot().version],
       );
-      await client.query(`INSERT INTO game_seats (game_id, side, token_hash) VALUES ($1, 'white', $2)`, [id, digest(token)]);
-      await this.appendEvents(client, id, [{ type: 'created', side: 'white' }]);
+      await client.query(`INSERT INTO game_seats (game_id, side, token_hash) VALUES ($1, $2, $3)`, [id, side, digest(token)]);
+      await this.appendEvents(client, id, [{ type: 'created', side }]);
     });
-    return { id, token, side: 'white' };
+    return { id, token, side };
   }
 
   async join(id: string): Promise<{ token: string; side: Side }> {
     const token = newToken();
-    await this.transaction(async client => {
-      const game = await client.query(
-        `SELECT status <> 'finished' AND last_activity_at < now() - $2::interval AS expired FROM games WHERE id = $1 FOR UPDATE`,
+    return this.transaction(async client => {
+      const game = await client.query<{ host_side: Side; expired: boolean; status: string }>(
+        `SELECT e.side AS host_side, g.status,
+                g.status <> 'finished' AND g.last_activity_at < now() - $2::interval AS expired
+         FROM games g JOIN game_events e ON e.game_id = g.id AND e.seq = 1 AND e.type = 'created'
+         WHERE g.id = $1 FOR UPDATE OF g`,
         [id, INACTIVITY],
       );
       if (!game.rowCount || game.rows[0].expired) throw notFound();
+      if (game.rows[0].status === 'finished') throw new HttpError(409, 'This game is finished.');
+      const side = game.rows[0].host_side === 'white' ? 'black' : 'white';
       const seat = await client.query(
-        `INSERT INTO game_seats (game_id, side, token_hash) VALUES ($1, 'black', $2) ON CONFLICT DO NOTHING RETURNING side`,
-        [id, digest(token)],
+        `INSERT INTO game_seats (game_id, side, token_hash) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING side`,
+        [id, side, digest(token)],
       );
       if (!seat.rowCount) throw new HttpError(409, 'This game already has two players.');
       await client.query('UPDATE games SET last_activity_at = now(), updated_at = now() WHERE id = $1', [id]);
-      await this.appendEvents(client, id, [{ type: 'joined', side: 'black' }]);
+      await this.appendEvents(client, id, [{ type: 'joined', side }]);
+      return { token, side };
     });
-    return { token, side: 'black' };
   }
 
   /** Reads a player's fog-filtered view without locking the game; records presence at a coalesced cadence. */
   async view(id: string, token: string): Promise<PlayerView> {
     const { rows } = await this.pool.query<{
       snapshot: MatchSnapshot; expired: boolean; side: Side | null; seat_expired: boolean | null;
-      joined: boolean; online: boolean; history: HistoryEvent[];
+      host: boolean; joined: boolean; online: boolean; history: HistoryEvent[];
     }>(
       `SELECT g.snapshot,
               g.status <> 'finished' AND g.last_activity_at < now() - $3::interval AS expired,
               s.side, s.last_seen_at < now() - $3::interval AS seat_expired,
-              EXISTS (SELECT 1 FROM game_seats b WHERE b.game_id = g.id AND b.side = 'black') AS joined,
+              s.side = creator.side AS host,
+              (g.status = 'finished' OR EXISTS (
+                SELECT 1 FROM game_seats guest WHERE guest.game_id = g.id AND guest.side <> creator.side
+              )) AS joined,
               EXISTS (SELECT 1 FROM game_seats o WHERE o.game_id = g.id AND o.side <> s.side AND o.last_seen_at > now() - $4::interval) AS online,
               ARRAY(
                 SELECT e.payload FROM game_events e
                 WHERE e.game_id = g.id AND s.last_seen_at >= now() - $3::interval
                   AND (g.status = 'finished' OR g.last_activity_at >= now() - $3::interval)
-                  AND (e.type = 'move' OR (e.type = 'power' AND e.payload->>'power' = 'expand'))
+                  AND e.type IN ('move', 'power')
                 ORDER BY e.seq
               ) AS history
-       FROM games g LEFT JOIN game_seats s ON s.game_id = g.id AND s.token_hash = $2
+       FROM games g JOIN game_events creator ON creator.game_id = g.id AND creator.seq = 1 AND creator.type = 'created'
+       LEFT JOIN game_seats s ON s.game_id = g.id AND s.token_hash = $2
        WHERE g.id = $1`,
       [id, digest(token), INACTIVITY, PRESENCE],
     );
@@ -147,17 +160,22 @@ export class GameStore {
        WHERE id = $1 AND status <> 'finished' AND last_activity_at < now() - $4::interval`,
       [id, row.side, SEAT_HEARTBEAT, GAME_HEARTBEAT],
     );
+    const powerHistory = row.snapshot.usedPowers === undefined ? row.history.flatMap(event => event.type === 'power' ? [event.power] : []) : [];
     return {
-      ...Match.fromSnapshot(row.snapshot).view(row.side),
-      joined: row.joined, online: row.online, moves: moveLog(row.history, row.side),
+      ...Match.fromSnapshot(row.snapshot, powerHistory).view(row.side),
+      ...gameLog(row.history, row.side),
+      host: row.host, joined: row.joined, online: row.online,
     };
   }
 
   /** Applies an action atomically: the game row is locked, and the snapshot and its events commit together. */
   async act(id: string, token: string, action: MatchAction): Promise<ActionResult> {
     return this.transaction(async client => {
-      const game = await client.query(
-        `SELECT snapshot, status <> 'finished' AND last_activity_at < now() - $2::interval AS expired FROM games WHERE id = $1 FOR UPDATE`,
+      const game = await client.query<{ snapshot: MatchSnapshot; host_side: Side; expired: boolean }>(
+        `SELECT g.snapshot, e.side AS host_side,
+                g.status <> 'finished' AND g.last_activity_at < now() - $2::interval AS expired
+         FROM games g JOIN game_events e ON e.game_id = g.id AND e.seq = 1 AND e.type = 'created'
+         WHERE g.id = $1 FOR UPDATE OF g`,
         [id, INACTIVITY],
       );
       if (!game.rowCount || game.rows[0].expired) throw notFound();
@@ -168,11 +186,16 @@ export class GameStore {
       const hash = digest(token);
       const seat = seats.rows.find(item => item.token_hash.equals(hash));
       if (!seat || seat.seat_expired) throw invalidSeat();
-      if (!seats.rows.some(item => item.side === 'black')) throw new HttpError(409, 'Wait for your opponent to join.');
-      const match = Match.fromSnapshot(game.rows[0].snapshot);
+      if (action?.type !== 'setup' && seats.rows.length !== 2) throw new HttpError(409, 'Wait for your opponent to join.');
+      const { snapshot: saved } = game.rows[0];
+      const powerHistory = saved.usedPowers === undefined ? (await client.query<{ power: PowerId }>(
+        `SELECT payload->>'power' AS power FROM game_events WHERE game_id = $1 AND type = 'power' ORDER BY seq`,
+        [id],
+      )).rows.map(event => event.power) : [];
+      const match = Match.fromSnapshot(saved, powerHistory);
       let events: MatchEvent[];
       try {
-        events = match.act(seat.side, action);
+        events = match.act(seat.side, action, game.rows[0].host_side);
       } catch (error) {
         throw new HttpError(400, error instanceof Error ? error.message : 'Invalid action.');
       }
