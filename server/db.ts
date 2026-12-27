@@ -118,7 +118,7 @@ export async function ensureAppRole(pool: pg.Pool, user: string, password: strin
     await client.query(`GRANT CONNECT ON DATABASE ${client.escapeIdentifier(database)} TO ${user}`);
     await client.query(`GRANT USAGE ON SCHEMA public TO ${user}`);
     await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ${appTables.join(', ')} TO ${user}`);
-    await client.query(`GRANT INSERT ON feedback TO ${user}`);
+    await client.query(`GRANT SELECT, INSERT, DELETE ON feedback TO ${user}`);
     await client.query(`GRANT SELECT ON schema_migrations TO ${user}`);
   } finally {
     client.release();

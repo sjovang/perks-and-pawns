@@ -56,11 +56,13 @@ jobs:
         env:
           POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
           APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+          FEEDBACK_ADMIN_PASSWORD: ${{ secrets.FEEDBACK_ADMIN_PASSWORD }}
         run: |
           out=$(az stack sub create --name "$STACK_NAME" --location "$LOCATION" -f infra/stack.bicep \
             --action-on-unmanage detachAll --deny-settings-mode none --yes \
             -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" deployWorkloads=false \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
+               feedbackAdminPassword="$FEEDBACK_ADMIN_PASSWORD" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" \
             --query outputs -o json)
           registry=$(jq -er '.registryName.value | select(type == "string" and length > 0)' <<<"$out")
@@ -83,6 +85,7 @@ jobs:
         env:
           POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
           APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+          FEEDBACK_ADMIN_PASSWORD: ${{ secrets.FEEDBACK_ADMIN_PASSWORD }}
           IMAGE: ${{ steps.foundation.outputs.login_server }}/${{ env.APP_NAME }}@${{ steps.image.outputs.digest }}
         run: |
           current=$(az containerapp show -g "$RESOURCE_GROUP" -n "ca-$APP_NAME" --query 'properties.template.containers[0].image' -o tsv 2>/dev/null || true)
@@ -95,6 +98,7 @@ jobs:
             --action-on-unmanage detachAll --deny-settings-mode none --yes \
             -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" deployWorkloads=true deployApp="$deploy_app" image="$IMAGE" appImage="${current:-$IMAGE}" \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
+               feedbackAdminPassword="$FEEDBACK_ADMIN_PASSWORD" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" \
             --query outputs -o json)
           job=$(jq -er '.migrateJobName.value | select(type == "string" and length > 0)' <<<"$out")
@@ -119,12 +123,14 @@ jobs:
         env:
           POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
           APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+          FEEDBACK_ADMIN_PASSWORD: ${{ secrets.FEEDBACK_ADMIN_PASSWORD }}
           IMAGE: ${{ steps.workloads.outputs.image }}
         run: |
           az stack sub create --name "$STACK_NAME" --location "$LOCATION" -f infra/stack.bicep \
             --action-on-unmanage detachAll --deny-settings-mode none --yes \
             -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" deployWorkloads=true deployApp=true image="$IMAGE" appImage="$IMAGE" \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
+               feedbackAdminPassword="$FEEDBACK_ADMIN_PASSWORD" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" -o none
 
       - name: Release new revision behind a traffic switch
