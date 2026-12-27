@@ -4,7 +4,7 @@ export type Piece = {
   side: Side;
   type: PieceType;
   upgraded?: boolean;
-  ability?: 'knight-leap' | 'long-march' | 'diagonal-shift' | 'bishop-detour';
+  ability?: 'knight-leap' | 'long-march' | 'diagonal-shift' | 'bishop-detour' | 'bishop-bank' | 'pawn-backstrike';
   fortified?: boolean;
   decoy?: boolean;
   decoyTurns?: number;
@@ -27,6 +27,7 @@ export const INITIAL_BOARD_SIZE = 8;
 
 export const STANDARD_BACK_RANK: readonly PieceType[] = ['rook', 'knight', 'bishop', 'queen', 'king', 'bishop', 'knight', 'rook'];
 const inside = (board: Board, r: number, c: number) => r >= 0 && r < board.length && c >= 0 && c < board.length;
+const diagonal = [[-1,-1],[-1,1],[1,-1],[1,1]];
 
 export function boardBorder(boardSize: number): number {
   return (boardSize - INITIAL_BOARD_SIZE) / 2;
@@ -94,6 +95,51 @@ export function initialBoard(backRank: readonly PieceType[] = STANDARD_BACK_RANK
   return board;
 }
 
+function bishopBankPaths(board: Board, row: number, col: number): Square[][] {
+  return diagonal.map(([dr, dc]) => {
+    const path: Square[] = [];
+    let bounced = false;
+    let r = row + dr, c = col + dc;
+    while (inside(board, r, c)) {
+      path.push([r, c]);
+      if (board[r][c]) break;
+      const rowEdge = r + dr < 0 || r + dr >= board.length;
+      const colEdge = c + dc < 0 || c + dc >= board.length;
+      if (rowEdge || colEdge) {
+        // A corner would send the bishop back along the same path.
+        if (bounced || (rowEdge && colEdge)) break;
+        if (rowEdge) dr = -dr;
+        else dc = -dc;
+        bounced = true;
+      }
+      r += dr;
+      c += dc;
+    }
+    return path;
+  });
+}
+
+export function bishopBankSquares(board: Board, row: number, col: number): Square[] {
+  const squares = new Map<number, Square>();
+  for (const path of bishopBankPaths(board, row, col)) for (const square of path) {
+    squares.set(square[0] * board.length + square[1], square);
+  }
+  return [...squares.values()];
+}
+
+export function pawnAttackSquares(board: Board, row: number, col: number, pawn: Piece): Square[] {
+  const direction = pawn.side === 'white' ? -1 : 1;
+  const result: Square[] = [];
+  const add = (r: number, c: number) => { if (inside(board, r, c)) result.push([r, c]); };
+  for (const dc of [-1, 1]) {
+    const r = row + direction, c = col + dc;
+    add(r, c);
+    if (pawn.upgraded && inside(board, r, c) && !board[r][c]) add(r + direction, c + dc);
+    if (pawn.ability === 'pawn-backstrike') add(row - direction, c);
+  }
+  return result;
+}
+
 function ordinaryMoves(board: Board, row: number, col: number): Square[] {
   const piece = board[row][col];
   if (!piece || piece.decoy) return [];
@@ -110,21 +156,20 @@ function ordinaryMoves(board: Board, row: number, col: number): Square[] {
       result.push([row + direction, col]);
       if ((row === start || piece.upgraded) && inside(board, row + direction * 2, col) && !board[row + direction * 2][col]) result.push([row + direction * 2, col]);
     }
+    for (const [r, c] of pawnAttackSquares(board, row, col, piece)) if (board[r][c]) add(r, c);
     for (const dc of [-1, 1]) {
       const r = row + direction, c = col + dc;
-      if (inside(board, r, c) && board[r][c] && board[r][c]?.side !== piece.side && !board[r][c]?.fortified) result.push([r, c]);
       const adjacent = board[row][c];
       if (inside(board, r, c) && !board[r][c] && adjacent?.type === 'pawn' && !adjacent.decoy &&
           adjacent.side !== piece.side && adjacent.enPassantVulnerable && !adjacent.fortified) result.push([r, c]);
-      const r2 = row + direction * 2, c2 = col + dc * 2;
-      if (piece.upgraded && inside(board, r2, c2) && !board[r][c] && board[r2][c2] && board[r2][c2]?.side !== piece.side && !board[r2][c2]?.fortified) result.push([r2, c2]);
     }
   } else if (piece.type === 'knight') {
     for (const [dr, dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) add(row + dr, col + dc);
     if (piece.ability === 'knight-leap') for (const [dr, dc] of [[-1,0],[1,0],[0,-1],[0,1]]) add(row + dr, col + dc);
+  } else if (piece.type === 'bishop' && piece.ability === 'bishop-bank') {
+    for (const [r, c] of bishopBankSquares(board, row, col)) add(r, c);
   } else {
     const orthogonal = [[-1,0],[1,0],[0,-1],[0,1]];
-    const diagonal = [[-1,-1],[-1,1],[1,-1],[1,1]];
     const directions = piece.type === 'rook' ? orthogonal : piece.type === 'bishop' ? diagonal : [...orthogonal, ...diagonal];
     for (const [dr, dc] of directions) {
       let jumped = false;
@@ -346,7 +391,8 @@ export class PromotionRequired extends Error {
 }
 
 export function completesPromotion(board: Board, from: Square, to: Square): boolean {
-  return board[from[0]][from[1]]?.type === 'pawn' && (to[0] === 0 || to[0] === board.length - 1);
+  const piece = board[from[0]][from[1]];
+  return piece?.type === 'pawn' && to[0] === (piece.side === 'white' ? 0 : board.length - 1);
 }
 
 export function completeMove(board: Board, { from, to, promotion }: MoveInput): AppliedMove {
@@ -370,37 +416,58 @@ export function completeMove(board: Board, { from, to, promotion }: MoveInput): 
   return result;
 }
 
-export function moveOptions(board: Board, row: number, col: number, extra: ReadonlySet<string> = new Set()): Square[] {
+function moveAttempts(board: Board, row: number, col: number, extra: ReadonlySet<string>) {
   const piece = board[row][col];
   if (!piece) return [];
+  const from: Square = [row, col];
   const visible = visibleSquares(board, piece.side, extra);
   const knownBoard = board.map((rank, r) => rank.map((occupant, c) =>
     occupant?.side === piece.side || (visible.has(`${r},${c}`) && (!occupant?.concealed || extra.has(`${r},${c}`))) ? occupant : null));
   const candidates = moves(knownBoard, row, col);
+  const actual = moves(board, row, col);
   if (piece.type === 'pawn' && !piece.decoy) {
-    for (const to of ordinaryMoves(board, row, col)) {
-      // Captures through smoke, en passant and upgraded captures can be absent from the visible board.
+    for (const to of actual) {
+      // Captures through smoke, en passant and longer captures can be absent from the visible board.
       if (to[1] !== col && !candidates.some(([r, c]) => r === to[0] && c === to[1])) candidates.push(to);
     }
   }
-  return candidates.filter(requested => {
-    const destination = resolveAttempt(board, [row, col], requested);
-    return destination !== null && keepsKingSafe(board, [row, col], destination);
+  return candidates.flatMap(requested => {
+    const destination = resolveAttempt(board, knownBoard, from, requested, actual);
+    return destination !== null && keepsKingSafe(board, from, destination) ? [{ requested, destination }] : [];
   });
 }
 
-export function resolveMove(board: Board, from: Square, requested: Square, extra: ReadonlySet<string> = new Set()): Square | null {
-  if (!moveOptions(board, ...from, extra).some(([r, c]) => r === requested[0] && c === requested[1])) return null;
-  return resolveAttempt(board, from, requested);
+export function moveOptions(board: Board, row: number, col: number, extra: ReadonlySet<string> = new Set()): Square[] {
+  return moveAttempts(board, row, col, extra).map(({ requested }) => requested);
 }
 
-function resolveAttempt(board: Board, from: Square, requested: Square): Square | null {
+export function resolveMove(board: Board, from: Square, requested: Square, extra: ReadonlySet<string> = new Set()): Square | null {
+  return moveAttempts(board, ...from, extra).find(({ requested: [r, c] }) => r === requested[0] && c === requested[1])?.destination ?? null;
+}
+
+function resolveAttempt(board: Board, knownBoard: Board, from: Square, requested: Square, legal: Square[]): Square | null {
   const [row, col] = from;
   const [targetRow, targetCol] = requested;
-  const legal = moves(board, row, col);
   if (legal.some(([r, c]) => r === targetRow && c === targetCol)) return requested;
 
   const piece = board[row][col]!;
+  if (piece.type === 'bishop' && piece.ability === 'bishop-bank') {
+    // An attempt can only follow a path that appeared open in the preview.
+    for (const path of bishopBankPaths(knownBoard, row, col)) {
+      const end = path.findIndex(([r, c]) => r === targetRow && c === targetCol);
+      if (end < 0) continue;
+      let destination: Square | null = null;
+      for (let i = 0; i <= end; i++) {
+        const [r, c] = path[i];
+        const occupant = board[r][c];
+        if (occupant?.side === piece.side || occupant?.fortified) break;
+        destination = path[i];
+        if (occupant) break;
+      }
+      if (destination) return destination;
+    }
+    return null;
+  }
   const sliding = piece.type === 'rook' || piece.type === 'bishop' || piece.type === 'queen';
   if (!sliding && !(piece.type === 'pawn' && col === targetCol)) return null;
   const dr = Math.sign(targetRow - row), dc = Math.sign(targetCol - col);

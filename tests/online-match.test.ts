@@ -171,6 +171,24 @@ describe('multiplayer match', () => {
     expect(game.board[4][5]).toEqual({ side: 'white', type: 'bishop' });
   });
 
+  it('restores Bank Shot after reconnect and captures the first hidden piece along the bounce', () => {
+    const game = started(6, true);
+    game.board = game.board.map(rank => rank.map(() => null));
+    game.board[0][7] = { side: 'black', type: 'king' };
+    game.board[7][7] = { side: 'white', type: 'king' };
+    game.board[4][2] = { side: 'white', type: 'bishop' };
+    game.board[1][1] = { side: 'black', type: 'pawn' };
+    game.banned = ['radar', 'watch'];
+    game.phase = 'choice';
+    game.offered = ['bank-shot', 'expand'];
+    game.act('white', { type: 'power', id: 'bank-shot', target: '4,2' });
+    const restored = Match.fromSnapshot(JSON.parse(JSON.stringify(game.toSnapshot())));
+    expect(restored.view('white').options['4,2']).toContainEqual([0, 2]);
+    const [event] = restored.act('white', { type: 'move', from: [4, 2], to: [0, 2] });
+    expect(event).toMatchObject({ to: [1, 1], capture: { type: 'pawn', square: [1, 1] } });
+    expect(restored.board[1][1]).toEqual({ side: 'white', type: 'bishop' });
+  });
+
   it('counts each seat’s own moves and keeps its perk due through the offer and a reload', () => {
     const game = started(8);
     expect(game.view('white').movesUntilPerk).toBe(8);
