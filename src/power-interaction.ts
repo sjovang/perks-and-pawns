@@ -1,8 +1,8 @@
 import type { PlayerView } from '../server/store';
 import type { Side, Square } from './game';
-import type { PowerId } from './powerups';
+import { crossroadsSquares, type PowerId } from './powerups';
 
-type StageView = Pick<PlayerView, 'side' | 'phase' | 'joined' | 'turn' | 'moves' | 'banned'>;
+type StageView = Pick<PlayerView, 'side' | 'host' | 'phase' | 'joined' | 'turn' | 'moves' | 'banned'>;
 
 export type PowerStage = {
   key: string;
@@ -14,11 +14,11 @@ export type PowerStage = {
 };
 
 export function reconcilePowerStage(current: PowerStage | null, room: string | null, view: StageView): PowerStage | null {
-  const { banned, joined, moves, phase, side, turn } = view;
-  if (!room || !joined) return null;
-  if (!(phase === 'setup' && side === 'white' ||
+  const { banned, host, joined, moves, phase, side, turn } = view;
+  if (!room) return null;
+  if (!(phase === 'setup' && host || joined && (
     phase === 'ban' && side === (banned.length ? 'black' : 'white') ||
-    phase === 'choice' && side === turn)) return null;
+    phase === 'choice' && side === turn))) return null;
 
   // Every move has a log entry, even if both coordinates are hidden by fog.
   const round = phase === 'choice' ? moves.length : phase === 'ban' ? banned.length : 0;
@@ -27,10 +27,10 @@ export function reconcilePowerStage(current: PowerStage | null, room: string | n
 }
 
 export type BoardPowerTarget = { square: Square; value: string };
-export type AreaPower = 'scout' | 'watch' | 'radar';
+export type AreaPower = 'scout' | 'watch' | 'radar' | 'crossroads';
 
 export function isAreaPower(id: PowerId | null): id is AreaPower {
-  return id === 'scout' || id === 'watch' || id === 'radar';
+  return id === 'scout' || id === 'watch' || id === 'radar' || id === 'crossroads';
 }
 
 const quadrants = ['Northwest', 'Northeast', 'Southwest', 'Southeast'];
@@ -51,6 +51,7 @@ export function previewPowerArea(
   if (id === 'radar') {
     return new Set(targets.filter(({ value }) => value === choice.value).map(({ square }) => square.join(',')));
   }
+  if (id === 'crossroads') return crossroadsSquares(size, choice.square);
   const result = new Set<string>();
   const [row, col] = choice.square;
   const radius = id === 'scout' ? 1 : 2;

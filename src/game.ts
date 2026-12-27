@@ -4,7 +4,7 @@ export type Piece = {
   side: Side;
   type: PieceType;
   upgraded?: boolean;
-  ability?: 'knight-leap' | 'long-march' | 'diagonal-shift';
+  ability?: 'knight-leap' | 'long-march' | 'diagonal-shift' | 'bishop-detour';
   fortified?: boolean;
   decoy?: boolean;
   decoyTurns?: number;
@@ -15,12 +15,23 @@ export type Piece = {
 export type Board = (Piece | null)[][];
 export type Square = [number, number];
 
+export const INITIAL_BOARD_SIZE = 8;
+
 const backRank: PieceType[] = ['rook', 'knight', 'bishop', 'queen', 'king', 'bishop', 'knight', 'rook'];
 const inside = (board: Board, r: number, c: number) => r >= 0 && r < board.length && c >= 0 && c < board.length;
 
+export function boardBorder(boardSize: number): number {
+  return (boardSize - INITIAL_BOARD_SIZE) / 2;
+}
+
+export function pawnStartRow(boardSize: number, side: Side): number {
+  const offset = boardBorder(boardSize) + 1;
+  return side === 'white' ? boardSize - 1 - offset : offset;
+}
+
 export function initialBoard(): Board {
-  const board: Board = Array.from({ length: 8 }, () => Array(8).fill(null));
-  for (let c = 0; c < 8; c++) {
+  const board: Board = Array.from({ length: INITIAL_BOARD_SIZE }, () => Array(INITIAL_BOARD_SIZE).fill(null));
+  for (let c = 0; c < INITIAL_BOARD_SIZE; c++) {
     board[0][c] = { side: 'black', type: backRank[c], ...(backRank[c] === 'king' || backRank[c] === 'rook' ? { castleEligible: true } : {}) };
     board[1][c] = { side: 'black', type: 'pawn' };
     board[6][c] = { side: 'white', type: 'pawn' };
@@ -40,7 +51,7 @@ function ordinaryMoves(board: Board, row: number, col: number): Square[] {
   };
   if (piece.type === 'pawn') {
     const direction = piece.side === 'white' ? -1 : 1;
-    const start = piece.side === 'white' ? board.length - 2 - (board.length === 10 ? 1 : 0) : (board.length === 10 ? 2 : 1);
+    const start = pawnStartRow(board.length, piece.side);
     if (inside(board, row + direction, col) && !board[row + direction][col]) {
       result.push([row + direction, col]);
       if ((row === start || piece.upgraded) && inside(board, row + direction * 2, col) && !board[row + direction * 2][col]) result.push([row + direction * 2, col]);
@@ -73,6 +84,7 @@ function ordinaryMoves(board: Board, row: number, col: number): Square[] {
       }
     }
     if (piece.ability === 'diagonal-shift') for (const [dr, dc] of diagonal) add(row + dr, col + dc);
+    if (piece.ability === 'bishop-detour') for (const [dr, dc] of orthogonal) add(row + dr, col + dc);
   }
   return result;
 }

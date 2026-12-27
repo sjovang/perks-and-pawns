@@ -1,10 +1,11 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createHandler, RateLimiter } from '../../server/app';
 import { createPool, ensureAppRole, migrate } from '../../server/db';
 import { GameStore } from '../../server/store';
+import { powers } from '../../src/powerups';
 
 // Requires a PostgreSQL role that can create databases, e.g. TEST_DATABASE_URL=postgres://postgres:pass@127.0.0.1:5432/postgres
 const adminUrl = process.env.TEST_DATABASE_URL;
@@ -108,22 +109,32 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
 
   it('shares games between servers and survives server replacement', async () => {
     const a = await startInstance(), b = await startInstance();
-    const white = (await call(a.url, '/api/rooms', { method: 'POST' })).body;
-    const black = (await call(b.url, `/api/rooms/${white.id}/join`, { method: 'POST' })).body;
-    expect(black.side).toBe('black');
-    expect(await call(a.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: white.token, body: { type: 'setup', interval: 8 } })).toEqual({ status: 200, body: { ok: true } });
-    const draft: string[] = (await call(b.url, `/api/rooms/${white.id}`, { token: black.token })).body.draft;
-    await call(b.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: white.token, body: { type: 'ban', id: draft[0] } });
-    await call(a.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: black.token, body: { type: 'ban', id: draft[1] } });
-    expect(await call(b.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: white.token, body: { type: 'move', from: [6, 4], to: [4, 4] } })).toEqual({
+    const host = (await call(a.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const view = (token: string) => call(b.url, room, { token });
+    const act = (token: string, body: unknown) => call(a.url, `${room}/action`, { method: 'POST', token, body });
+    expect((await view(host.token)).body).toMatchObject({ host: true, side: host.side, phase: 'setup', joined: false });
+    expect(await act(host.token, { type: 'setup', interval: 8 })).toEqual({ status: 200, body: { ok: true } });
+    const waiting = (await view(host.token)).body;
+    expect(waiting).toMatchObject({ phase: 'ban', interval: 8, joined: false });
+    expect((await act(host.token, { type: 'ban', id: waiting.draft[0] })).status).toBe(409);
+    const guest = (await call(b.url, `${room}/join`, { method: 'POST' })).body;
+    expect([host.side, guest.side].sort()).toEqual(['black', 'white']);
+    const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
+    const guestView = (await view(guest.token)).body;
+    expect(guestView).toMatchObject({ host: false, joined: true, draft: waiting.draft });
+    const draft: string[] = guestView.draft;
+    await call(b.url, `${room}/action`, { method: 'POST', token: white.token, body: { type: 'ban', id: draft[0] } });
+    await act(black.token, { type: 'ban', id: draft[1] });
+    expect(await call(b.url, `${room}/action`, { method: 'POST', token: white.token, body: { type: 'move', from: [6, 4], to: [4, 4] } })).toEqual({
       status: 200, body: { ok: true, move: { from: [6, 4], to: [4, 4], boardSize: 8 } },
     });
 
     await stopInstance(a);
     await stopInstance(b);
     const c = await startInstance();
-    const whiteView = (await call(c.url, `/api/rooms/${white.id}`, { token: white.token })).body;
-    const blackView = (await call(c.url, `/api/rooms/${white.id}`, { token: black.token })).body;
+    const whiteView = (await call(c.url, room, { token: white.token })).body;
+    const blackView = (await call(c.url, room, { token: black.token })).body;
     expect(whiteView).toMatchObject({ side: 'white', turn: 'black', phase: 'playing', interval: 8, joined: true, online: true });
     expect(whiteView.board[4][4]).toMatchObject({ side: 'white', type: 'pawn' });
     // Fog of war: neither player receives the opponent's back rank.
@@ -133,25 +144,26 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(whiteView.moves).toEqual([{ side: 'white', from: 'e2', to: 'e4' }]);
     expect(blackView.moves).toEqual([{ side: 'white', from: null, to: null }]);
 
-    const events = await db.query('SELECT seq, type, side FROM game_events WHERE game_id = $1 ORDER BY seq', [white.id]);
+    const events = await db.query('SELECT seq, type, side FROM game_events WHERE game_id = $1 ORDER BY seq', [host.id]);
     expect(events.rows.map(row => [row.seq, row.type, row.side])).toEqual([
-      [1, 'created', 'white'], [2, 'joined', 'black'], [3, 'setup', 'white'], [4, 'ban', 'white'], [5, 'ban', 'black'], [6, 'move', 'white'],
+      [1, 'created', host.side], [2, 'setup', host.side], [3, 'joined', guest.side], [4, 'ban', 'white'], [5, 'ban', 'black'], [6, 'move', 'white'],
     ]);
-    const stored = await db.query('SELECT token_hash FROM game_seats WHERE game_id = $1', [white.id]);
+    const stored = await db.query('SELECT token_hash FROM game_seats WHERE game_id = $1', [host.id]);
     expect(stored.rows.map(row => row.token_hash.toString())).not.toContain(white.token);
   });
 
   it('returns only the mover’s committed landing when fog shortens a capture', async () => {
     const server = await startInstance();
-    const white = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
-    const room = `/api/rooms/${white.id}`;
-    const black = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
     const board = Array.from({ length: 8 }, () => Array<{ side: string; type: string } | null>(8).fill(null));
     board[7][0] = { side: 'white', type: 'king' };
     board[7][3] = { side: 'white', type: 'queen' };
     board[4][3] = { side: 'black', type: 'rook' };
     board[0][7] = { side: 'black', type: 'king' };
-    await db.query(`UPDATE games SET snapshot = snapshot || $2::jsonb WHERE id = $1`, [white.id, JSON.stringify({ board, phase: 'playing' })]);
+    await db.query(`UPDATE games SET snapshot = snapshot || $2::jsonb WHERE id = $1`, [host.id, JSON.stringify({ board, phase: 'playing' })]);
     expect((await call(server.url, room, { token: white.token })).body.board[4][3]).toBeNull();
 
     const action = (token: string) => call(server.url, `${room}/action`, {
@@ -172,55 +184,137 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(blackView.moves).toEqual([{ side: 'white', from: null, to: null }]);
   });
 
-  it('shows only visible opponent squares and preserves the coordinates used before expansion', async () => {
+  it('keeps expansion out until the pool refills and preserves historical move coordinates', async () => {
     const server = await startInstance();
-    const white = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
-    const room = `/api/rooms/${white.id}`;
-    const black = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
     const act = async (token: string, body: unknown) => {
       expect((await call(server.url, `${room}/action`, { method: 'POST', token, body })).status).toBe(200);
     };
     const view = (token: string) => call(server.url, room, { token });
-    await act(white.token, { type: 'setup', interval: 6 });
+    expect((await call(server.url, `${room}/action`, { method: 'POST', token: guest.token, body: { type: 'setup', interval: 6 } })).status).toBe(400);
+    await act(host.token, { type: 'setup', interval: 6 });
     const { draft, moves } = (await view(white.token)).body;
     expect(moves).toEqual([]);
-    await act(white.token, { type: 'ban', id: draft[0] });
-    await act(black.token, { type: 'ban', id: draft[1] });
+    const banned = (draft as string[]).filter(id => id !== 'recon' && id !== 'expand').slice(0, 2);
+    await act(white.token, { type: 'ban', id: banned[0] });
+    await act(black.token, { type: 'ban', id: banned[1] });
+    const triggerOffer = async (completedMoves: number, body: unknown) => {
+      // Advance the reward counter without replaying a full game, and leave the shuffled catalog in order.
+      await db.query(`UPDATE games SET snapshot = jsonb_set(snapshot, '{counts,white}', to_jsonb($2::int)) WHERE id = $1`, [host.id, completedMoves]);
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0.999);
+      try {
+        await act(black.token, body);
+      } finally {
+        random.mockRestore();
+      }
+      const next = (await view(white.token)).body;
+      expect(next.phase).toBe('choice');
+      return next.offered;
+    };
     await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] });
-    await act(black.token, { type: 'move', from: [1, 3], to: [3, 3] });
+    expect(await triggerOffer(6, { type: 'move', from: [1, 3], to: [3, 3] })).toEqual(['recon', 'expand']);
     const firstMoves = [
       { side: 'white', from: 'e2', to: 'e4' },
       { side: 'black', from: null, to: 'd5' },
     ];
     expect((await view(white.token)).body.moves).toEqual(firstMoves);
 
-    // Supply the expansion choice directly so this doesn't depend on a random offer.
-    await db.query(`UPDATE games SET snapshot = snapshot || '{"phase":"choice","offered":["expand"]}'::jsonb WHERE id = $1`, [white.id]);
     await act(white.token, { type: 'power', id: 'expand' });
+    expect((await view(white.token)).body.board).toHaveLength(10);
     await act(white.token, { type: 'move', from: [7, 1], to: [6, 1] });
-    expect((await view(white.token)).body.moves).toEqual([...firstMoves, { side: 'white', from: 'b3', to: 'b4' }]);
+    const usedPowers = powers.map(({ id }) => id).filter(id => id !== 'recon' && !banned.includes(id));
+    await db.query(`UPDATE games SET snapshot = snapshot || $2::jsonb WHERE id = $1`, [host.id, JSON.stringify({ usedPowers })]);
+    expect(await triggerOffer(12, { type: 'move', from: [2, 2], to: [4, 2] })).toEqual(['recon']);
+    expect((await call(server.url, `${room}/action`, { method: 'POST', token: white.token, body: { type: 'power', id: 'expand' } })).status).toBe(400);
+    await act(white.token, { type: 'power', id: 'recon' });
+    await act(white.token, { type: 'move', from: [8, 1], to: [8, 0] });
+    expect(await triggerOffer(18, { type: 'move', from: [2, 8], to: [3, 8] })).toEqual(['recon', 'expand']);
+    await act(white.token, { type: 'power', id: 'expand' });
+    await act(white.token, { type: 'move', from: [9, 1], to: [11, 1] });
+    const powerUses = [
+      { side: 'white', power: 'expand', afterMove: 2 },
+      { side: 'white', power: 'recon', afterMove: 4 },
+      { side: 'white', power: 'expand', afterMove: 6 },
+    ];
+    const whiteView = (await view(white.token)).body;
+    const blackView = (await view(black.token)).body;
+    expect(whiteView.board).toHaveLength(12);
+    expect(blackView.board).toHaveLength(12);
+    expect(whiteView.powerUses).toEqual(powerUses);
+    expect(blackView.powerUses).toEqual(powerUses);
+    expect(whiteView.moves.slice(0, 3)).toEqual([...firstMoves, { side: 'white', from: 'a2', to: 'a3' }]);
+    expect(blackView.moves[3]).toEqual({ side: 'black', from: 'b7', to: 'b5' });
+    expect(whiteView.moves[4]).toEqual({ side: 'white', from: 'a1', to: '-a1' });
+    expect(whiteView.moves[6]).toEqual({ side: 'white', from: '-a1', to: '-a-2' });
 
     // Old events lack a record of what the opponent saw.
-    await db.query(`UPDATE game_events SET payload = payload - 'opponentVisibility' WHERE game_id = $1 AND type = 'move' AND side = 'black'`, [white.id]);
+    await db.query(`UPDATE game_events SET payload = payload - 'opponentVisibility' WHERE game_id = $1 AND type = 'move' AND side = 'black'`, [host.id]);
     expect((await view(white.token)).body.moves[1]).toEqual({ side: 'black', from: null, to: null });
     expect((await view(black.token)).body.moves[1]).toEqual({ side: 'black', from: 'd7', to: 'd5' });
   });
 
+  it('restores used cards from committed events and repairs a legacy pending offer', async () => {
+    const server = await startInstance();
+    const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const white = host.side === 'white' ? host : guest;
+    const act = (body: unknown) => call(server.url, `${room}/action`, { method: 'POST', token: white.token, body });
+    await db.query(`UPDATE games SET snapshot = snapshot || '{"phase":"choice","offered":["recon","scout"]}'::jsonb WHERE id = $1`, [host.id]);
+    expect((await act({ type: 'power', id: 'recon' })).status).toBe(200);
+    await db.query(`UPDATE games SET snapshot = (snapshot - 'usedPowers') || '{"phase":"choice","offered":["recon","scout"]}'::jsonb WHERE id = $1`, [host.id]);
+    const legacy = (await call(server.url, room, { token: white.token })).body;
+    expect(legacy.offered).toEqual(['scout', 'expand']);
+    expect((await act({ type: 'power', id: 'recon' })).status).toBe(400);
+    expect((await act({ type: 'power', id: 'scout', target: '4,4' })).status).toBe(200);
+    const { rows } = await db.query(`SELECT snapshot->'usedPowers' AS used FROM games WHERE id = $1`, [host.id]);
+    expect(rows[0].used).toEqual(['recon', 'scout']);
+  });
+
+  it('logs activated power names for both players without exposing offers, targets or results', async () => {
+    const server = await startInstance();
+    const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
+    const view = async (token: string) => (await call(server.url, room, { token })).body;
+    const act = (token: string, body: unknown) => call(server.url, `${room}/action`, { method: 'POST', token, body });
+    await db.query(`UPDATE games SET snapshot = snapshot || '{"phase":"choice","offered":["radar","scout"]}'::jsonb WHERE id = $1`, [host.id]);
+
+    expect(await view(black.token)).toMatchObject({ powerUses: [], offered: [], targets: {} });
+    expect((await act(white.token, { type: 'power', id: 'radar', target: 'invalid' })).status).toBe(400);
+    expect((await view(white.token)).powerUses).toEqual([]);
+    expect((await act(white.token, { type: 'power', id: 'radar', target: '0' })).status).toBe(200);
+    const powerUses = [{ side: 'white', power: 'radar', afterMove: 0 }];
+    expect((await view(white.token)).powerUses).toEqual(powerUses);
+    const opponent = await view(black.token);
+    expect(opponent.powerUses).toEqual(powerUses);
+    expect(opponent).toMatchObject({ notice: '', moves: [] });
+
+    expect((await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] })).status).toBe(200);
+    expect(await view(white.token)).toMatchObject({ powerUses, moves: [{ side: 'white', from: 'e2', to: 'e4' }] });
+  });
+
   it('serializes racing joins and moves, and rejected actions change nothing', async () => {
     const server = await startInstance();
-    const white = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
-    const joins = await Promise.all(Array.from({ length: 6 }, () => call(server.url, `/api/rooms/${white.id}/join`, { method: 'POST' })));
+    const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const joins = await Promise.all(Array.from({ length: 6 }, () => call(server.url, `${room}/join`, { method: 'POST' })));
     expect(joins.map(join => join.status).sort()).toEqual([200, 409, 409, 409, 409, 409]);
-    const black = joins.find(join => join.status === 200)!.body;
-    expect((await call(server.url, `/api/rooms/${white.id}`, { token: 'not-a-seat' })).status).toBe(401);
-    expect((await call(server.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: 'not-a-seat', body: { type: 'setup', interval: 6 } })).status).toBe(401);
+    const guest = joins.find(join => join.status === 200)!.body;
+    const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
+    expect((await call(server.url, room, { token: 'not-a-seat' })).status).toBe(401);
+    expect((await call(server.url, `${room}/action`, { method: 'POST', token: 'not-a-seat', body: { type: 'setup', interval: 6 } })).status).toBe(401);
 
-    await call(server.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: white.token, body: { type: 'setup', interval: 6 } });
-    const draft: string[] = (await call(server.url, `/api/rooms/${white.id}`, { token: white.token })).body.draft;
-    await call(server.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: white.token, body: { type: 'ban', id: draft[0] } });
-    await call(server.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: black.token, body: { type: 'ban', id: draft[1] } });
+    await call(server.url, `${room}/action`, { method: 'POST', token: host.token, body: { type: 'setup', interval: 6 } });
+    const draft: string[] = (await call(server.url, room, { token: white.token })).body.draft;
+    await call(server.url, `${room}/action`, { method: 'POST', token: white.token, body: { type: 'ban', id: draft[0] } });
+    await call(server.url, `${room}/action`, { method: 'POST', token: black.token, body: { type: 'ban', id: draft[1] } });
 
-    const before = (await db.query('SELECT snapshot, revision FROM games WHERE id = $1', [white.id])).rows[0];
+    const before = (await db.query('SELECT snapshot, revision FROM games WHERE id = $1', [host.id])).rows[0];
     const rejected: [string, unknown][] = [
       [black.token, { type: 'move', from: [1, 0], to: [2, 0] }],
       [white.token, { type: 'move', from: [6, 4], to: [3, 4] }],
@@ -228,17 +322,17 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       [white.token, null],
     ];
     for (const [token, body] of rejected) {
-      expect((await call(server.url, `/api/rooms/${white.id}/action`, { method: 'POST', token, body })).status).toBe(400);
+      expect((await call(server.url, `${room}/action`, { method: 'POST', token, body })).status).toBe(400);
     }
-    const unchanged = (await db.query('SELECT snapshot, revision FROM games WHERE id = $1', [white.id])).rows[0];
+    const unchanged = (await db.query('SELECT snapshot, revision FROM games WHERE id = $1', [host.id])).rows[0];
     expect(unchanged).toEqual(before);
 
     const moves = await Promise.all([
-      call(server.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: white.token, body: { type: 'move', from: [6, 4], to: [4, 4] } }),
-      call(server.url, `/api/rooms/${white.id}/action`, { method: 'POST', token: white.token, body: { type: 'move', from: [6, 3], to: [4, 3] } }),
+      call(server.url, `${room}/action`, { method: 'POST', token: white.token, body: { type: 'move', from: [6, 4], to: [4, 4] } }),
+      call(server.url, `${room}/action`, { method: 'POST', token: white.token, body: { type: 'move', from: [6, 3], to: [4, 3] } }),
     ]);
     expect(moves.map(move => move.status).sort()).toEqual([200, 400]);
-    const after = (await db.query(`SELECT revision, (SELECT count(*)::int FROM game_events WHERE game_id = $1 AND type = 'move') AS moves FROM games WHERE id = $1`, [white.id])).rows[0];
+    const after = (await db.query(`SELECT revision, (SELECT count(*)::int FROM game_events WHERE game_id = $1 AND type = 'move') AS moves FROM games WHERE id = $1`, [host.id])).rows[0];
     expect(after).toEqual({ revision: before.revision + 1, moves: 1 });
   });
 
@@ -246,25 +340,26 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const server = await startInstance();
     const stale = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
     const finished = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
-    const finishedBlack = (await call(server.url, `/api/rooms/${finished.id}/join`, { method: 'POST' })).body;
+    const guest = (await call(server.url, `/api/rooms/${finished.id}/join`, { method: 'POST' })).body;
+    const [white, black] = finished.side === 'white' ? [finished, guest] : [guest, finished];
     const act = (token: string, body: unknown) => call(server.url, `/api/rooms/${finished.id}/action`, { method: 'POST', token, body });
     await act(finished.token, { type: 'setup', interval: 6 });
     const draft: string[] = (await call(server.url, `/api/rooms/${finished.id}`, { token: finished.token })).body.draft;
-    await act(finished.token, { type: 'ban', id: draft[0] });
-    await act(finishedBlack.token, { type: 'ban', id: draft[1] });
-    await act(finished.token, { type: 'move', from: [6, 5], to: [5, 5] });
-    await act(finishedBlack.token, { type: 'move', from: [1, 4], to: [3, 4] });
-    await act(finished.token, { type: 'move', from: [6, 6], to: [4, 6] });
-    await act(finishedBlack.token, { type: 'move', from: [0, 3], to: [4, 7] });
-    expect((await call(server.url, `/api/rooms/${finished.id}`, { token: finished.token })).body.phase).toBe('over');
+    await act(white.token, { type: 'ban', id: draft[0] });
+    await act(black.token, { type: 'ban', id: draft[1] });
+    await act(white.token, { type: 'move', from: [6, 5], to: [5, 5] });
+    await act(black.token, { type: 'move', from: [1, 4], to: [3, 4] });
+    await act(white.token, { type: 'move', from: [6, 6], to: [4, 6] });
+    await act(black.token, { type: 'move', from: [0, 3], to: [4, 7] });
+    expect((await call(server.url, `/api/rooms/${finished.id}`, { token: white.token })).body.phase).toBe('over');
 
     await db.query(`UPDATE games SET last_activity_at = now() - interval '25 hours' WHERE id = ANY($1)`, [[stale.id, finished.id]]);
     expect((await call(server.url, `/api/rooms/${stale.id}`, { token: stale.token })).status).toBe(404);
     expect((await call(server.url, `/api/rooms/${stale.id}/join`, { method: 'POST' })).status).toBe(404);
-    expect((await call(server.url, `/api/rooms/${finished.id}`, { token: finished.token })).status).toBe(200);
+    expect((await call(server.url, `/api/rooms/${finished.id}`, { token: white.token })).status).toBe(200);
 
     await db.query(`UPDATE game_seats SET last_seen_at = now() - interval '25 hours' WHERE game_id = $1 AND side = 'black'`, [finished.id]);
-    expect((await call(server.url, `/api/rooms/${finished.id}`, { token: finishedBlack.token })).status).toBe(401);
+    expect((await call(server.url, `/api/rooms/${finished.id}`, { token: black.token })).status).toBe(401);
 
     const removed = await new GameStore(db).cleanup(1);
     expect(removed.games).toBeGreaterThanOrEqual(1);
@@ -275,6 +370,8 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(history.rows.at(-1)).toEqual({ type: 'finished' });
     const seats = await db.query('SELECT side FROM game_seats WHERE game_id = $1', [finished.id]);
     expect(seats.rows).toEqual([{ side: 'white' }]);
+    expect((await call(server.url, `/api/rooms/${finished.id}`, { token: white.token })).body.joined).toBe(true);
+    expect((await call(server.url, `/api/rooms/${finished.id}/join`, { method: 'POST' })).status).toBe(409);
   });
 
   it('rate-limits room creation and joining', async () => {

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { initialBoard, moves, type Board } from '../src/game';
-import { applyPower, boardTargets, eligiblePowers, finishTurn, isPowerDue, powers, sample, targets, type PowerState } from '../src/powerups';
+import { applyPower, boardTargets, eligiblePowers, finishTurn, isPowerDue, powerOfferPool, powers, sample, squareFile, squareName, squareRank, targets, type PowerState } from '../src/powerups';
 
 const state = (board: Board = initialBoard()): PowerState => ({ board, captured: [], reveal: new Set(), message: '' });
 const empty = (): Board => Array.from({ length: 8 }, () => Array(8).fill(null));
@@ -12,7 +12,12 @@ test('draft samples distinct cards and excludes bans and unavailable powers', ()
   expect(available).not.toContain('scout');
   expect(available).not.toContain('sub');
   expect(available).toContain('expand');
-  expect(powers).toHaveLength(15);
+});
+
+test('the catalog has an even number of distinct cards', () => {
+  const cards = new Set(powers.map(({ id }) => id));
+  expect(cards.size).toBe(powers.length);
+  expect(cards.size % 2, `Expected an even number of cards, found ${cards.size}`).toBe(0);
 });
 
 test.each([6, 8, 10])('power-ups are due after every %i completed moves per player', interval => {
@@ -23,18 +28,71 @@ test.each([6, 8, 10])('power-ups are due after every %i completed moves per play
   expect(isPowerDue(interval * 2, interval, interval)).toBe(true);
 });
 
-test('expansion preserves pieces and shifts captured squares and reveal areas', () => {
+test('the last playable unused card is offered on its own before the pool refills', () => {
+  const banned = ['radar', 'scout'] as const;
+  const used = powers.filter(({ id }) => id !== 'radar' && id !== 'scout' && id !== 'expand').map(({ id }) => id);
+  const board = state();
+  expect(powerOfferPool(board, 'white', banned, used)).toEqual({ available: ['expand'], refreshed: false });
+  const fresh = powerOfferPool(board, 'black', banned, [...used, 'expand']);
+  expect(fresh.refreshed).toBe(true);
+  expect(fresh.available).toContain('expand');
+  expect(fresh.available).not.toContain('scout');
+});
+
+test('repeated expansion preserves all pieces, captured squares, and overlapping reveals', () => {
   const original = state();
   original.captured.push({ side: 'white', square: [4, 3] });
-  original.reveal.add('0,0');
-  const result = applyPower(original, 'white', 'expand');
-  expect(result.board).toHaveLength(10);
-  expect(result.board[8][5]).toEqual(original.board[7][4]);
-  expect(result.board[0].every(piece => piece === null)).toBe(true);
-  expect(result.captured[0].square).toEqual([5, 4]);
-  expect(result.reveal.has('1,1')).toBe(true);
-  expect(eligiblePowers(result, 'white', [])).not.toContain('expand');
+  original.reveal = new Set(['0,0', '1,1']);
+  const first = applyPower(original, 'white', 'expand');
+  expect(first.board).toHaveLength(10);
+  expect(first.reveal).toEqual(new Set(['1,1', '2,2']));
+  expect(eligiblePowers(first, 'white', [])).toContain('expand');
+  expect(eligiblePowers(first, 'white', ['expand'])).not.toContain('expand');
+  first.board[0][0] = { side: 'white', type: 'rook', concealed: 1 };
+  first.captured.push({ side: 'black', square: [9, 0] });
+  first.reveal.add('0,0');
+  const second = applyPower(first, 'white', 'expand');
+  expect(second.board).toHaveLength(12);
+  expect(second.board.slice(1, -1).map(rank => rank.slice(1, -1))).toEqual(first.board);
+  expect(second.board.every(rank => rank.length === 12 && rank[0] === null && rank[11] === null)).toBe(true);
+  expect([...second.board[0], ...second.board[11]]).toEqual(Array(24).fill(null));
+  expect(second.captured).toEqual([{ side: 'white', square: [6, 5] }, { side: 'black', square: [10, 1] }]);
+  expect(second.reveal).toEqual(new Set(['1,1', '2,2', '3,3']));
   expect(original.board).toHaveLength(8);
+});
+
+test.each([
+  [8, ['-a9', 'i9', '-a-1', 'i-1']],
+  [10, ['-b10', 'j10', '-b-2', 'j-2']],
+] as const)('expansion names the new border without renaming squares on a %i-wide board', (previous, corners) => {
+  const size = previous + 2;
+  for (let row = 0; row < previous; row++) {
+    for (let col = 0; col < previous; col++) {
+      expect(squareName(size, row + 1, col + 1)).toBe(squareName(previous, row, col));
+    }
+  }
+  expect([squareName(size, 0, 0), squareName(size, 0, size - 1), squareName(size, size - 1, 0), squareName(size, size - 1, size - 1)])
+    .toEqual(corners);
+});
+
+test('ranks go straight from 1 to -1', () => {
+  expect(Array.from({ length: 12 }, (_, row) => squareRank(12, row)))
+    .toEqual([10, 9, 8, 7, 6, 5, 4, 3, 2, 1, -1, -2]);
+});
+
+test('files stay distinct beyond the single-letter labels', () => {
+  expect([squareFile(62, 0), squareFile(62, 1), squareFile(62, 52), squareFile(62, 53)])
+    .toEqual(['-aa', '-z', 'z', 'aa']);
+});
+
+test('pawns retain both starting-rank double advances after two expansions', () => {
+  const first = applyPower(state(), 'white', 'expand');
+  const { board } = applyPower(first, 'black', 'expand');
+  expect(moves(board, 8, 6)).toContainEqual([6, 6]);
+  expect(moves(board, 3, 6)).toContainEqual([5, 6]);
+  board[7][6] = board[8][6];
+  board[8][6] = null;
+  expect(moves(board, 7, 6)).not.toContainEqual([5, 6]);
 });
 
 test('Super Sub returns a pawn, records a replaced pawn, and cannot replace a king', () => {
@@ -110,6 +168,34 @@ test('movement powers apply to the selected eligible pieces', () => {
   const shift = applyPower(state(board), 'white', 'shift', '7,0');
   expect(moves(shift.board, 7, 0)).toContainEqual([6, 1]);
   expect(() => applyPower(state(board), 'white', 'leap', '7,0')).toThrow();
+});
+
+test('Field Promotion turns only real pawns across the midpoint into knights', () => {
+  const board: Board = Array.from({ length: 12 }, () => Array(12).fill(null));
+  board[5][3] = { side: 'white', type: 'pawn', upgraded: true, fortified: true };
+  board[5][4] = { side: 'white', type: 'pawn', decoy: true };
+  board[6][3] = { side: 'white', type: 'pawn' };
+  board[5][5] = { side: 'black', type: 'pawn' };
+  board[6][5] = { side: 'black', type: 'pawn', enPassantVulnerable: true };
+  const original = state(board);
+  expect(boardTargets('field-promotion', original, 'white')).toEqual([{ value: '5,3', square: [5, 3] }]);
+  expect(boardTargets('field-promotion', original, 'black')).toEqual([{ value: '6,5', square: [6, 5] }]);
+  expect(applyPower(original, 'white', 'field-promotion', '5,3').board[5][3])
+    .toEqual({ side: 'white', type: 'knight', fortified: true });
+  expect(applyPower(original, 'black', 'field-promotion', '6,5').board[6][5])
+    .toEqual({ side: 'black', type: 'knight' });
+  expect(() => applyPower(original, 'white', 'field-promotion', '6,3')).toThrow(/Invalid target/);
+});
+
+test('Sentry includes the extra straight squares of a bishop with Detour', () => {
+  const board = empty();
+  board[4][4] = { side: 'white', type: 'bishop' };
+  const original = state(board);
+  expect(applyPower(original, 'white', 'sentry', '4,4').reveal).not.toContain('4,5');
+  const detour = applyPower(original, 'white', 'detour', '4,4');
+  const sentry = applyPower(detour, 'white', 'sentry', '4,4').reveal;
+  expect(sentry).toContain('4,5');
+  expect(sentry).not.toContain('4,6');
 });
 
 test('board targeting maps eligible pawns and captured pawn squares to their power values', () => {

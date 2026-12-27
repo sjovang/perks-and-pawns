@@ -27,6 +27,7 @@ const abilities: Record<NonNullable<Piece['ability']>, Badge> = {
   'knight-leap': { mark: 'L', description: "Knight's Leap: can move one square orthogonally until it moves." },
   'long-march': { mark: 'M', description: 'Long March: can jump over one friendly piece until it moves.' },
   'diagonal-shift': { mark: 'X', description: 'Diagonal Shift: can move one square diagonally until it moves.' },
+  'bishop-detour': { mark: 'B', description: "Bishop's Detour: can move or capture one square straight until it moves." },
 };
 
 function opposingMoves(count: number): string {

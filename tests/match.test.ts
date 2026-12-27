@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { applyMatchAction, createMatch, type Match } from '../src/match';
 import type { Board } from '../src/game';
-import { targets } from '../src/powerups';
+import { powers, targets } from '../src/powerups';
 
 const now = '2026-01-01T00:00:00.000Z';
 const random = () => 0;
@@ -49,6 +49,15 @@ test('records offered and selected powers and prevents unoffered choices', () =>
   expect(next.events.at(-1)).toMatchObject({ type: 'power', side: 'black', power });
   expect(next.phase).toBe('playing');
   expect(JSON.parse(JSON.stringify(next))).toEqual(next);
+});
+
+test('refills the non-banned pool when no unused card is playable', () => {
+  const match = playing();
+  match.moveCounts.black = 6;
+  match.banned = ['recon', 'expand'];
+  match.usedPowers = powers.map(({ id }) => id).filter(id => id !== 'sub' && !match.banned.includes(id));
+  const next = applyMatchAction(match, 'white', { type: 'move', from: [6, 4], to: [4, 4] }, now, () => 0.999);
+  expect(next).toMatchObject({ phase: 'power', offered: ['upgrade', 'scout'], usedPowers: [] });
 });
 
 test('resignation ends a game once and assigns the opponent as winner', () => {

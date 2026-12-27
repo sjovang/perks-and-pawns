@@ -15,7 +15,7 @@ With no database configured, `npm run dev` starts or reuses a PostgreSQL 16 cont
 
 To use your own PostgreSQL 16+ server instead (including on platforms without Apple's CLI), set `DATABASE_URL` or the standard `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` and `PGDATABASE` variables before running `npm run dev`. For a local server without TLS, also set `DATABASE_SSL=disable`. Use a development database: `npm run dev` applies migrations at startup.
 
-Open the printed URL, create a game, and send the invite link to a friend. The creator plays White and the invited player plays Black. Once both seats are filled, the game shows who acts next and the invite becomes a secondary control. Both players need access to the same running server: `localhost` links work only on the host computer. See [docs/deployment.md](docs/deployment.md) for the Azure beta.
+Open the printed URL, create a game, and copy the private invite link from the setup screen. The host is randomly assigned White or Black; the invited player gets the other color. The host can save settings before the guest joins. The board opens for both players after the guest joins and both bans are confirmed. Both players need access to the same running server: `localhost` links work only on the host computer. See [docs/deployment.md](docs/deployment.md) for the Azure beta.
 
 ### Games, links and retention
 
@@ -33,7 +33,7 @@ With a keyboard, press Tab to enter the board, use the arrow keys to navigate in
 
 The same fog rules apply for all inputs. Fog of war is always on and shows each player only squares adjacent to their own pieces, unless a power reveals more.
 
-The **Log** below the board shows completed moves, newest first. You can see both squares for your own moves. For an opponent's move, a square is shown only if you could see the piece on it when it left or arrived. Opponent moves recorded before the log was added stay hidden.
+The **Log** below the board shows completed moves and activated power-ups, newest first. Both players see the power-up name, but its target and any private results aren't shown in the log. You can see both squares for your own moves. For an opponent's move, a square is shown only if you could see the piece on it when it left or arrived. Opponent moves recorded before the log was added stay hidden.
 
 A piece threatened by an opponent hidden in the fog is marked with a red dashed border and an `!` badge. Warnings update for each player, respect intervening pieces, and do not reveal the attacker's position or type.
 
@@ -43,13 +43,17 @@ Move dots show possible attempts based only on visible information; hidden piece
 
 ## Power-ups
 
-Before play, White chooses a frequency of 6, 8, or 10 completed moves **per player**. Each player selects and confirms a different ban from a row of five randomly drawn cards. On narrow screens, scroll the row sideways to see all five. The status above the board shows when your next power is due. On your next turn after each interval, choose one of two eligible, non-banned cards before making your regular move. You can dismiss a required decision to review the board or help, then resume it from the game view. Return to the lobby to create a game with a new setup and draft.
+Before play, the host chooses a frequency of 6, 8, or 10 completed moves **per player**. White and then Black each select and confirm a different ban from a row of five randomly drawn cards. On narrow screens, scroll the row sideways to see all five. The status above the board shows when your next power is due. When it's due, choose from up to two playable cards before making your regular move. You can dismiss an in-game power offer to review the board or help, then resume it from the game view. Return to the lobby to create a game with a new setup and draft.
+
+Both players share one pool. Activating a card removes it; unchosen cards stay in the pool. If no unused card is playable when a power is due, the pool immediately refills and the offer is drawn from the playable cards. The two pre-game bans remain in effect for the entire match.
 
 For powers that need a target, choose a highlighted piece or square. Scout and Night Watch preview the area before activation. For Radar, choose one of four labeled quadrants and confirm the preview. Use the arrow keys and Space or Enter to choose a board square with a keyboard; **Back to cards** lets you change your power before activating it. Persistent piece effects are labeled for the player who owns the affected piece.
 
-The pool includes full-board reconnaissance, 10×10 expansion, upgraded pawns, Super Sub, Scout, Sentry, Radar, Night Watch, Smoke Screen, Decoy, Fortify, Knight's Leap, Long March, Diagonal Shift, and Royal Recon. Reveal effects last for the activating move and can reveal pieces under smoke; smoke otherwise hides a piece for two opposing moves or until it moves. Decoys last two opposing moves and cannot move. Fortify prevents capture until the owner's next turn. Movement abilities last until the affected piece moves. An upgraded pawn may move two squares forward from any rank and capture two diagonally if the intervening diagonal square is empty.
+Keep the catalog size even so two bans leave an even pool, before filtering out cards that aren't usable on the current board. The 18-card catalog includes full-board reconnaissance, repeatable board expansion, upgraded pawns, Super Sub, Scout, Sentry, Radar, Night Watch, Smoke Screen, Decoy, Fortify, Knight's Leap, Long March, Diagonal Shift, and Royal Recon. **Crossroads** reveals a whole rank and file, **Field Promotion** turns a pawn on the opponent's half into a knight, and **Bishop's Detour** lets a bishop move or capture one square straight once.
 
-Expansion adds a square on each side and moves existing pieces and captured-pawn locations with the original board. Super Sub restores a captured pawn at its capture square, replacing any non-king occupant; it does not skip the player's regular move or permit exposing their king.
+Reveal effects last for the activating move and can reveal pieces under smoke; smoke otherwise hides a piece for two opposing moves or until it moves. Decoys last two opposing moves and cannot move. Fortify prevents capture until the owner's next turn. Movement abilities last until the affected piece moves. An upgraded pawn may move two squares forward from any rank and capture two diagonally if the intervening diagonal square is empty.
+
+Each expansion adds one row and one column on each side of the current board. Ranks skip zero: the first expansion adds ranks `-1` and `9` and files `-a` and `i`; the next adds ranks `-2` and `10` and files `-b` and `j`. Existing squares keep their names on further expansions, and pieces and captured-pawn locations stay on those squares. Super Sub restores a captured pawn at its capture square, replacing any non-king occupant; it does not skip the player's regular move or permit exposing their king.
 
 This is a variant rather than a complete tournament chess implementation. It enforces check and adjudicates checkmate and stalemate, with automatic queen promotion. En passant is available immediately after an opposing pawn advances two squares. Castling requires an unmoved original king and rook, an empty path, and a king that is not in check or moving through or into check; these rights survive board expansion.
 
