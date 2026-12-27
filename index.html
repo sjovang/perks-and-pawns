@@ -117,12 +117,6 @@
           </div>
           <p id="reconnect-feedback" class="invite-feedback" role="status"></p>
         </section>
-        <div id="match-actions" class="match-actions" aria-label="Match actions" role="group" hidden>
-          <button type="button" class="text-button" id="offer-draw">Offer draw</button>
-          <button type="button" class="text-button" id="concede">Concede</button>
-          <p id="draw-pending" role="status"></p>
-        </div>
-
         <div id="power-resume" class="power-resume" hidden>
           <p id="power-resume-note">Finish your choice before play can continue.</p>
           <button type="button" class="power-confirm" id="power-resume-button" aria-describedby="power-resume-note">Resume power choice</button>
@@ -158,6 +152,18 @@
             <p id="power-activation-error" class="power-inline-error" role="status"></p>
           </div>
           <button type="button" class="power-confirm" id="power-activate" aria-describedby="power-target-selection" disabled></button>
+        </div>
+
+        <div id="match-actions" class="match-actions" aria-label="Match actions" role="group" hidden>
+          <button type="button" class="text-button" id="offer-draw">
+            <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M2 4h12v2H2zm0 6h12v2H2z"/></svg>
+            Offer draw
+          </button>
+          <button type="button" class="text-button" id="concede">
+            <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M2 1h7v2h5v7H8V8H4v7H2zm2 2v3h6v2h2V5H7V3z"/></svg>
+            Concede
+          </button>
+          <p id="draw-pending" role="status"></p>
         </div>
 
         <section class="move-log" aria-labelledby="move-log-title">
