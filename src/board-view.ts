@@ -53,6 +53,39 @@ export function shortenedLanding(move: ConfirmedMove, requested: Square): string
   return move.castled || sameSquare(move.to, requested) ? '' : `Move stopped at ${squareName(move.boardSize, ...move.to)}.`;
 }
 
+type FeedbackView = Pick<PlayerView, 'side' | 'board' | 'moves' | 'powerUses' | 'result'>;
+type CaptureValue = 1 | 3 | 5 | 9;
+const captureValues: Record<NonNullable<PlayerView['moves'][number]['capturedType']>, CaptureValue | undefined> = {
+  pawn: 1, knight: 3, bishop: 3, rook: 5, queen: 9, king: undefined,
+};
+type MatchFeedback = {
+  move?: 'capture' | 'move'; outcome?: 'draw' | 'win' | 'loss';
+  impact?: { square: Square; value: CaptureValue };
+};
+
+export function matchFeedback(before: FeedbackView | null, after: FeedbackView): MatchFeedback {
+  const move = before && after.moves.length === before.moves.length + 1 ? after.moves.at(-1) : undefined;
+  const result = before && !before.result ? after.result : null;
+  let impact: MatchFeedback['impact'];
+  if (move?.captureSquare && before?.board.length === after.board.length
+    && after.powerUses.at(-1)?.afterMove !== after.moves.length) {
+    const size = after.board.length;
+    for (let row = 0; row < size && !impact; row++) {
+      for (let col = 0; col < size; col++) {
+        if (squareName(size, row, col) === move.captureSquare) {
+          impact = { square: [row, col], value: (move.capturedType && captureValues[move.capturedType]) ?? 1 };
+          break;
+        }
+      }
+    }
+  }
+  return {
+    move: move ? (move.captureSquare ? 'capture' : 'move') : undefined,
+    outcome: result ? (result.winner === null ? 'draw' : result.winner === after.side ? 'win' : 'loss') : undefined,
+    impact,
+  };
+}
+
 export function canAnimateLanding(
   move: ConfirmedMove,
   before: { size: number; side: Side; moveCount: number },

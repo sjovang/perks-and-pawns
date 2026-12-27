@@ -1,10 +1,11 @@
 import '../styles.css';
-import { boardBorder, INITIAL_BOARD_SIZE, pawnStartRow, type Board, type Piece, type PieceType, type Side, type Square } from './game';
+import { boardBorder, completesPromotion, INITIAL_BOARD_SIZE, pawnStartRow, promotions, type Board, type MoveInput, type Piece, type PieceType, type Side, type Square } from './game';
 import { isAreaPower, previewPowerArea, radarOptions, reconcilePowerStage, type BoardPowerTarget, type PowerStage } from './power-interaction';
-import { powers, squareFile, squareName, squareRank, type PowerId } from './powerups';
+import { powerDetails, squareFile, squareName, squareRank, type PowerId } from './powerups';
 import type { MatchAction } from './online-match';
 import type { ActionResult, ConfirmedMove, GameStore, PlayerView } from '../server/store';
-import { canAnimateLanding, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
+import { canAnimateLanding, matchFeedback, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
+import { GameSound } from './game-sound';
 import { initAccount } from './account';
 
 const svgNamespace = 'http://www.w3.org/2000/svg';
@@ -25,9 +26,34 @@ const precisionButton = element<HTMLButtonElement>('#board-precision');
 const precisionHint = element<HTMLParagraphElement>('#board-precision-hint');
 const moveLayer = element<HTMLDivElement>('#board-move-layer');
 const moveFeedback = element<HTMLParagraphElement>('#board-move-feedback');
+const soundToggle = element<HTMLButtonElement>('#game-sound');
+const soundPreference = 'night-gambit:game-sound';
+let soundEnabled = localStorage.getItem(soundPreference) !== 'off';
+const gameSound = new GameSound(soundEnabled);
+soundToggle.setAttribute('aria-pressed', String(soundEnabled));
+soundToggle.addEventListener('click', () => {
+  soundEnabled = !soundEnabled;
+  soundToggle.setAttribute('aria-pressed', String(soundEnabled));
+  gameSound.setEnabled(soundEnabled);
+  gameSound.unlock();
+  try {
+    localStorage.setItem(soundPreference, soundEnabled ? 'on' : 'off');
+  } catch (error) {
+    console.warn('Could not save the game sound preference', error);
+  }
+});
+for (const event of ['click', 'keydown']) {
+  document.addEventListener(event, event => {
+    if (event.isTrusted && event.target !== soundToggle) gameSound.unlock();
+  }, { capture: true });
+}
 const precisionSquareWidth = 48;
 const dialog = element<HTMLDialogElement>('#info-dialog');
 const drawDialog = element<HTMLDialogElement>('#draw-dialog');
+const claimDialog = element<HTMLDialogElement>('#claim-dialog');
+const promotionDialog = element<HTMLDialogElement>('#promotion-dialog');
+const claimDrawButton = element<HTMLButtonElement>('#claim-draw');
+const offerControl = element<HTMLElement>('#offer-control');
 const concedeDialog = element<HTMLDialogElement>('#concede-dialog');
 const reconnectLink = element<HTMLInputElement>('#reconnect-link');
 const offerDrawButton = element<HTMLButtonElement>('#offer-draw');
@@ -71,6 +97,7 @@ let selected: Square | null;
 let possibleMoves: Square[];
 let lastMove: Square[];
 let gameOver: boolean;
+let declaringMove = false;
 let moveNotice: string;
 let banned: PowerId[];
 let draft: PowerId[];
@@ -155,18 +182,28 @@ function sprite(piece: Piece): string {
 function clearInteraction() {
   cancelDrag();
   cancelLanding?.();
+  moveLayer.replaceChildren();
   pendingLanding = null;
   landingNotice = null;
   selected = null;
   possibleMoves = [];
   lastMove = [];
   resetPowerTarget();
+  declaringMove = false;
+  if (promotionDialog.open) promotionDialog.close();
+  if (claimDialog.open) claimDialog.close();
   if (powerDialog.open) powerDialog.close();
 }
 
 function setPowerHeading(title: string, description: string) {
   element<HTMLElement>('#power-title').textContent = title;
   element<HTMLElement>('#power-description').textContent = description;
+}
+
+function resetNotice(view: PlayerView) {
+  if (!view.pendingResets) return '';
+  const count = view.pendingResets === 1 ? 'The power-up pool has reset.' : `The power-up pool has reset ${view.pendingResets} times since your last choice.`;
+  return `${count} Both bans still apply.`;
 }
 
 function renderPowerChoice(stage: PowerStage) {
@@ -177,8 +214,9 @@ function renderPowerChoice(stage: PowerStage) {
   powerCards.replaceChildren();
   setPowerHeading(banning ? `${banned.length === 0 ? 'White' : 'Black'}: ban a power` : `${turn === 'white' ? 'White' : 'Black'}: choose a power`,
     banning ? 'Compare the five powers, then confirm one to remove from this game.' : 'Choose one power to use before making your regular move.');
+  setText(element('#power-reset'), banning || !remote ? '' : resetNotice(remote));
   for (const id of banning ? draft : offered) {
-    const power = powers.find(item => item.id === id)!;
+    const power = powerDetails(id);
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'power-card';
@@ -188,7 +226,7 @@ function renderPowerChoice(stage: PowerStage) {
     art.classList.add('power-card-art');
     art.setAttribute('aria-hidden', 'true');
     const illustration = document.createElementNS(svgNamespace, 'use');
-    illustration.setAttribute('href', `/power-art.svg#${id}`);
+    illustration.setAttribute('href', `/power-art.svg#${'art' in power ? power.art : id}`);
     art.append(illustration);
     const heading = document.createElement('span');
     heading.className = 'power-card-heading';
@@ -249,8 +287,8 @@ function updatePowerControls() {
     if (stage?.kind === 'ban') card.setAttribute('aria-pressed', String(card.dataset.power === stage.ban));
     setPowerButtonPending(card, pending);
   }
-  if (previewing) {
-    const power = powers.find(({ id }) => id === pendingPower)!;
+  if (previewing && pendingPower) {
+    const power = powerDetails(pendingPower);
     powerActivate.textContent = pending ? 'Activating…' : `Activate ${power.name}`;
     powerActivate.disabled = selectedPowerTarget === null;
     setPowerButtonPending(powerActivate, pending);
@@ -360,8 +398,11 @@ function beginPowerTarget(id: PowerId, choices: BoardPowerTarget[]) {
   phase = 'target';
   targetChoices = choices;
   targetHints = new Set(id === 'radar' ? [] : choices.map(({ square }) => square.join(',')));
-  element<HTMLElement>('#power-target-name').textContent = powers.find(power => power.id === id)!.name;
-  element<HTMLElement>('#power-target-instruction').textContent = targetInstructions[id] ?? 'Choose a square on the board.';
+  const power = powerDetails(id);
+  element<HTMLElement>('#power-target-name').textContent = power.name;
+  element<HTMLElement>('#power-target-instruction').textContent = 'piece' in power
+    ? `Choose a highlighted ${power.piece} to see your private preview.`
+    : targetInstructions[id] ?? 'Choose a square on the board.';
   element<HTMLElement>('#power-target-selection').textContent = id === 'radar' ? 'Choose a quadrant to scan.' : 'Choose a square above.';
   powerQuadrants.hidden = id !== 'radar';
   powerQuadrants.replaceChildren();
@@ -434,13 +475,18 @@ function roomStatus(view: PlayerView): [heading: string, detail: string] {
     if (!result) return ['Game over', ''];
     return [result.winner ? `${sideName(result.winner)} wins` : 'Draw', {
       checkmate: 'By checkmate.', stalemate: 'By stalemate.', concession: 'By concession.', agreement: 'By agreement.',
+      resignation: 'By resignation.', 'dead-position': 'Neither player can checkmate.',
+      'no-mating-potential': 'The remaining player cannot checkmate.',
+      threefold: 'Threefold repetition claimed.', fivefold: 'Fivefold repetition.',
+      'fifty-move': 'The 50-move rule was claimed.', 'seventy-five-move': 'By the 75-move rule.',
     }[result.reason]];
   }
   if (view.phase === 'choice') return ownTurn
     ? [phase === 'target' ? 'Pick a target for your perk' : 'Choose a perk', view.checked ? 'Your king is in check. Perks come before your move.' : 'Use it before your regular move.']
     : [`${opponent} is choosing a perk`, 'Their regular move comes next.'];
-  if (ownTurn && view.checked) return ['Your king is in check', moveNotice || 'Make a move that gets your king to safety.'];
-  if (ownTurn) return ['Your move', moveNotice || (selected ? 'Choose a highlighted destination.' : 'Select a piece to see its possible moves.')];
+  if (ownTurn && declaringMove) return ['Declare a move', moveNotice || 'Choose a move for your draw claim.'];
+  if (ownTurn && view.checked) return ['Your king is in check', moveNotice || view.notice || 'Make a move that gets your king to safety.'];
+  if (ownTurn) return ['Your move', moveNotice || view.notice || (selected ? 'Choose a highlighted destination.' : 'Select a piece to see its possible moves.')];
   return [`${opponent} to move`, moveNotice];
 }
 
@@ -458,7 +504,15 @@ function renderRoomStatus(view: PlayerView) {
   const activeMatch = view.joined && view.phase !== 'over';
   element<HTMLElement>('#reconnect').hidden = !activeMatch || view.online;
   element<HTMLElement>('#match-actions').hidden = !activeMatch;
-  offerDrawButton.disabled = view.side !== view.turn || view.phase !== 'playing' || view.drawOffer != null;
+  offerDrawButton.disabled = !view.canOfferDraw || declaringMove;
+  offerControl.tabIndex = offerDrawButton.disabled ? 0 : -1;
+  setText(element('#offer-tip'), declaringMove ? 'Cancel your claim to offer a draw.' : view.drawOffer ? 'A draw offer is pending.'
+    : `Offer a draw on your turn after choosing your third power-up, starting on move ${3 * view.interval + 1}.`);
+  claimDrawButton.disabled = view.side !== view.turn || (view.drawOffer !== null && view.drawOffer !== view.side) || declaringMove;
+  element<HTMLElement>('#declare-move').hidden = !declaringMove;
+  setText(element('#pool-notice'), view.phase === 'choice' && view.turn === view.side ? '' : resetNotice(view));
+  setText(element('#tracking-notice'), view.trackingFrom === undefined ? ''
+    : `Earlier history is incomplete. Draw tracking starts after ${view.trackingFrom} individual moves.`);
   setText(element('#draw-pending'), view.drawOffer === view.side ? 'Draw offered. Waiting for your opponent.' : '');
 
   for (const side of ['white', 'black'] as const) {
@@ -580,11 +634,6 @@ function render() {
   updatePrecision();
   if ((focused || (precisionWasFocused && boardTools.hidden)) && !dialog.open && !powerDialog.open) focusSquare(...boardFocus);
   updateMoveFeedback();
-  const landing = pendingLanding;
-  pendingLanding = null;
-  if (landing && !dialog.open && !powerDialog.open && canAnimateLanding(landing.move, landing.before, remote)) {
-    animateMove(landing.move.from, landing.move.to);
-  }
   renderRoomStatus(remote);
 }
 
@@ -610,19 +659,20 @@ function updateMoveFeedback() {
   setText(moveFeedback, message && message !== remote?.notice ? message : '');
 }
 
-function animateMove(from: Square, to: Square) {
-  if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+function animateMove(from: Square, to: Square, impact?: Square, victim?: Piece | null): number {
+  if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 0;
   const source = boardSquare(...from);
   const target = boardSquare(...to);
   const piece = target?.querySelector<SVGElement>('.piece');
-  if (!source || !target || !piece || typeof piece.animate !== 'function') return;
+  if (!source || !target || !piece || typeof piece.animate !== 'function') return 0;
   const end = piece.getBoundingClientRect();
-  if (!end.width || !end.height) return;
+  if (!end.width || !end.height) return 0;
   const layer = moveLayer.getBoundingClientRect();
   const sourceRect = source.getBoundingClientRect();
   const targetRect = target.getBoundingClientRect();
   const dx = sourceRect.left - targetRect.left;
   const dy = sourceRect.top - targetRect.top;
+  const duration = impact ? 155 : 220;
   const clone = piece.cloneNode(true) as SVGElement;
   clone.classList.add('board-moving-piece');
   Object.assign(clone.style, { left: `${end.left - layer.left}px`, top: `${end.top - layer.top}px`, width: `${end.width}px`, height: `${end.height}px` });
@@ -631,11 +681,26 @@ function animateMove(from: Square, to: Square) {
   try {
     motion = clone.animate([
       { transform: `translate(${dx}px, ${dy}px)` },
+      ...(impact ? [{ transform: 'translate(0, 0) scale(1.12, .9)', offset: .9 }] : []),
       { transform: 'translate(0, 0)' },
-    ], { duration: 220, easing: 'cubic-bezier(.2,.75,.2,1)' });
-  } catch {
+    ], { duration, easing: impact ? 'cubic-bezier(.55,.05,.65,1)' : 'cubic-bezier(.2,.75,.2,1)' });
+  } catch (error) {
     clone.remove();
-    return;
+    console.warn('Could not animate the move', error);
+    return 0;
+  }
+  const capturedSquare = impact && victim && boardSquare(...impact);
+  let capturedPiece: HTMLElement | undefined;
+  if (capturedSquare) {
+    const rect = capturedSquare.getBoundingClientRect();
+    capturedPiece = document.createElement('div');
+    capturedPiece.className = 'board-captured-piece';
+    capturedPiece.innerHTML = sprite(victim);
+    Object.assign(capturedPiece.style, {
+      left: `${rect.left - layer.left}px`, top: `${rect.top - layer.top}px`,
+      width: `${rect.width}px`, height: `${rect.height}px`,
+    });
+    moveLayer.insertBefore(capturedPiece, clone);
   }
   piece.style.visibility = 'hidden';
   const cleanUp = () => {
@@ -643,10 +708,40 @@ function animateMove(from: Square, to: Square) {
     cancelLanding = null;
     motion.cancel();
     clone.remove();
+    capturedPiece?.remove();
     piece.style.visibility = '';
   };
   cancelLanding = cleanUp;
   void motion.finished.then(cleanUp, cleanUp);
+  return duration;
+}
+
+function animateCapture({ square, value }: NonNullable<ReturnType<typeof matchFeedback>['impact']>, delay: number) {
+  const target = boardSquare(...square);
+  if (!target || document.hidden) return;
+  const rect = target.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const layer = moveLayer.getBoundingClientRect();
+  const impact = document.createElement('div');
+  impact.className = 'capture-impact';
+  impact.dataset.value = String(value);
+  Object.assign(impact.style, {
+    left: `${rect.left - layer.left}px`, top: `${rect.top - layer.top}px`,
+    width: `${rect.width}px`, height: `${rect.height}px`,
+  });
+  impact.style.setProperty('--impact-delay', `${delay}ms`);
+  const sparkCount = 3 + value;
+  for (let index = 0; index < sparkCount; index++) {
+    const angle = (index / sparkCount + .075) * 2 * Math.PI;
+    const distance = (40 + value * 7) * (index % 2 ? .8 : 1);
+    const spark = document.createElement('span');
+    spark.style.setProperty('--spark-x', `${Math.cos(angle) * distance}%`);
+    spark.style.setProperty('--spark-y', `${Math.sin(angle) * distance}%`);
+    impact.append(spark);
+  }
+  moveLayer.querySelector('.capture-impact')?.remove();
+  impact.addEventListener('animationend', event => { if (event.target === impact) impact.remove(); });
+  moveLayer.append(impact);
 }
 
 function selectPiece(r: number, c: number): boolean {
@@ -680,7 +775,60 @@ function attemptMove(r: number, c: number) {
     invalidDrop();
     return;
   }
-  void sendAction({ type: 'move', from: selected, to: [r, c] });
+  const move: MoveInput = { from: selected, to: [r, c] };
+  // A fogged double advance can stop one square short. Let the server resolve that case first.
+  if (completesPromotion(board, selected, move.to) && (!remote.fogOfWar || selected[1] !== c || Math.abs(selected[0] - r) === 1)) {
+    choosePromotion(move);
+  } else submitMove(move);
+}
+
+function choosePromotion(move: MoveInput) {
+  if (!remote || promotionDialog.open) return;
+  const side = remote.side;
+  setText(element('#promotion-detail'), `${declaringMove ? 'Declare a promotion' : 'Choose a piece'} for ${squareName(board.length, ...move.to)}.`);
+  element('#promotion-choices').replaceChildren(...promotions.map(promotion => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.innerHTML = sprite({ side, type: promotion });
+    button.append(promotion[0].toUpperCase() + promotion.slice(1));
+    button.addEventListener('click', () => {
+      promotionDialog.close();
+      submitMove({ ...move, promotion });
+    });
+    return button;
+  }));
+  promotionDialog.showModal();
+}
+
+function submitMove(move: MoveInput) {
+  const claim = declaringMove;
+  void sendAction(claim ? { type: 'claim-draw', move } : { type: 'move', ...move }, error => {
+    if (error instanceof RequestError && error.status === 422 && !move.promotion) choosePromotion(move);
+    else if (claim) claimFailed(error);
+    else showError(error);
+  });
+}
+
+function openClaim(message = '') {
+  const choosing = remote?.phase === 'choice';
+  element<HTMLButtonElement>('#claim-move').hidden = choosing;
+  setText(element('#claim-instructions'), choosing ? 'To declare a move, choose your power-up first.'
+    : 'Claim the current position or declare a qualifying move without playing it.');
+  setText(element('#claim-error'), message);
+  if (!claimDialog.open) claimDialog.showModal();
+}
+
+function claimFailed(error: unknown) {
+  declaringMove = false;
+  selected = null;
+  possibleMoves = [];
+  render();
+  if (error instanceof RequestError && error.status === 400) {
+    openClaim('That position doesn’t qualify. Try another claim or continue playing.');
+  } else {
+    claimDialog.close();
+    showError(error);
+  }
 }
 
 function boardSquare(r: number, c: number): HTMLButtonElement | null {
@@ -1054,6 +1202,7 @@ async function sendAction(action: MatchAction, onError = showError) {
   try {
     const result = await request<ActionResult>(`/api/rooms/${id}/action`, 'POST', action);
     if (!current()) return;
+    if (action.type === 'claim-draw') clearInteraction();
     if (action.type === 'move') {
       clearInteraction();
       if (before && result.move && sameSquare(result.move.from, action.from)) {
@@ -1095,12 +1244,13 @@ function renderMoveLog({ moves, powerUses }: PlayerView, previousMoveCount: numb
       const { side, power } = powerUses[powerIndex--];
       const description = appendRow(side);
       description.className = 'power-log-entry';
-      description.textContent = `Power-up: ${powers.find(({ id }) => id === power)!.name}`;
+      description.textContent = `Power-up: ${powerDetails(power).name}`;
     }
     if (moveNumber === previousMoveCount) break;
-    const { side, from, to } = moves[moveNumber - 1];
+    const { side, from, to, promotion, castled } = moves[moveNumber - 1];
     const description = appendRow(side, moveNumber);
-    if (from || to) description.textContent = `${from ?? 'Hidden'} → ${to ?? 'Hidden'}`;
+    if (castled) description.textContent = `Castled · ${to}`;
+    else if (from || to) description.textContent = `${from ?? 'Hidden'} → ${to ?? 'Hidden'}${promotion ? ` · ${promotion}` : ''}`;
     else {
       description.className = 'hidden-move';
       description.textContent = 'Hidden by fog';
@@ -1121,6 +1271,9 @@ async function refresh(force = false) {
     const previousPowerCount = remote?.powerUses.length ?? 0;
     if (generation !== requestGeneration || next.moves.length < previousMoveCount || next.powerUses.length < previousPowerCount) return;
     const changed = !remote || JSON.stringify(next) !== JSON.stringify(remote);
+    const feedback = matchFeedback(remote, next);
+    const square = feedback.impact?.square;
+    const victim = square && remote?.board[square[0]]?.[square[1]];
     if (next.moves.length !== previousMoveCount || next.powerUses.length !== previousPowerCount) {
       renderMoveLog(next, previousMoveCount, previousPowerCount);
     }
@@ -1145,6 +1298,11 @@ async function refresh(force = false) {
     const previousPowerStage = powerStage;
     const resumeFocused = document.activeElement === powerResumeButton;
     const enteringPowerStage = syncPowerPhase(next);
+    if (gameOver || next.turn !== next.side || next.moves.length !== previousMoveCount) {
+      declaringMove = false;
+      if (promotionDialog.open) promotionDialog.close();
+      if (claimDialog.open) claimDialog.close();
+    }
     if (isPregame) {
       if (enteringPowerStage && powerStage?.kind === 'setup') {
         for (const option of intervalOptions) option.checked = Number(option.value) === next.interval;
@@ -1156,6 +1314,13 @@ async function refresh(force = false) {
       return;
     }
     render();
+    const landing = pendingLanding;
+    pendingLanding = null;
+    const duration = landing && !dialog.open && !powerDialog.open && canAnimateLanding(landing.move, landing.before, next)
+      ? animateMove(landing.move.from, landing.move.to, square, victim?.side !== next.side ? victim : null) : 0;
+    if (feedback.impact) animateCapture(feedback.impact, duration);
+    if (feedback.move) gameSound.play(feedback.move, (feedback.move === 'capture' ? duration : 0) / 1000);
+    if (feedback.outcome) gameSound.play(feedback.outcome, feedback.move ? (duration + 170) / 1000 : 0);
     if (enteringPowerStage) openPowerChoice();
     else if (phase === 'target') highlightPowerArea(document.activeElement);
     else if (previousPowerStage && !powerStage && (previousPowerStage.mode !== 'review' || resumeFocused) && !gameOver && !dialog.open) {
@@ -1261,6 +1426,37 @@ async function copyInvite(link: HTMLInputElement, feedback: HTMLElement) {
 element('#copy-invite').addEventListener('click', () => void copyInvite(inviteLink, inviteFeedback));
 element('#copy-reconnect').addEventListener('click', () => void copyInvite(reconnectLink, element('#reconnect-feedback')));
 offerDrawButton.addEventListener('click', () => void sendAction({ type: 'offer-draw' }));
+offerControl.addEventListener('pointerdown', () => {
+  if (!offerDrawButton.disabled) return;
+  offerControl.classList.remove('dismissed');
+  offerControl.focus();
+});
+offerControl.addEventListener('pointerenter', () => offerControl.classList.remove('dismissed'));
+offerControl.addEventListener('focus', () => offerControl.classList.remove('dismissed'));
+offerControl.addEventListener('keydown', event => {
+  if (event.key === 'Escape') offerControl.classList.add('dismissed');
+});
+claimDrawButton.addEventListener('click', () => openClaim());
+element('#claim-current').addEventListener('click', () => {
+  setText(element('#claim-error'), '');
+  void sendAction({ type: 'claim-draw' }, claimFailed);
+});
+element('#claim-move').addEventListener('click', () => {
+  if (sending || remote?.phase !== 'playing') return;
+  claimDialog.close();
+  declaringMove = true;
+  moveNotice = '';
+  render();
+  if (boardFocus) focusSquare(...boardFocus);
+});
+element('#cancel-claim').addEventListener('click', () => {
+  if (sending) return;
+  declaringMove = false;
+  selected = null;
+  possibleMoves = [];
+  render();
+  claimDrawButton.focus();
+});
 drawDialog.addEventListener('cancel', event => event.preventDefault());
 for (const accept of [false, true]) {
   element(accept ? '#accept-draw' : '#decline-draw').addEventListener('click', () => {

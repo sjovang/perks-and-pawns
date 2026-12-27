@@ -1,4 +1,5 @@
-import { boardBorder, INITIAL_BOARD_SIZE, inCheck, legalMoves, visibleSquares, type Board, type Piece, type Side, type Square } from './game';
+import { boardBorder, completeMove, distinctMoves, hasLegalMove, INITIAL_BOARD_SIZE, inCheck, legalMoves, moves, visibleSquares, type Board, type Piece, type PieceType, type Side, type Square } from './game';
+export { finishTurn, hasLegalMove } from './game';
 
 export const powers = [
   { id: 'recon', name: 'Reconnaissance', description: 'Reveal the whole board for this move.' },
@@ -11,7 +12,7 @@ export const powers = [
   { id: 'watch', name: 'Night Watch', description: 'Reveal a 5×5 area around one of your pieces for this move.' },
   { id: 'smoke', name: 'Smoke Screen', description: 'Conceal a non-king piece from the opponent for two opposing moves or until it moves.' },
   { id: 'decoy', name: 'Decoy', description: 'Place a fake pawn on a visible empty square for two opposing moves.' },
-  { id: 'fortify', name: 'Fortify', description: 'Protect a non-king piece from capture until your next turn.' },
+  { id: 'fortify', name: 'Fortify', description: 'Prevent captures of a non-king piece until your next turn. Super Sub can still replace it.' },
   { id: 'leap', name: "Knight's Leap", description: 'Give a knight an optional one-square orthogonal move until it moves.' },
   { id: 'march', name: 'Long March', description: 'Let a rook jump over one friendly piece until it moves.' },
   { id: 'shift', name: 'Diagonal Shift', description: 'Give a rook an optional one-square diagonal move until it moves.' },
@@ -21,7 +22,23 @@ export const powers = [
   { id: 'detour', name: "Bishop's Detour", description: 'Let a bishop move or capture one square straight until it moves.' },
 ] as const;
 
-export type PowerId = typeof powers[number]['id'];
+const pieceTypes: PieceType[] = ['king', 'queen', 'rook', 'bishop', 'knight', 'pawn'];
+const tacticalPowers = pieceTypes.flatMap(piece => (['sentry', 'radar'] as const).map(art => ({
+  id: `${piece}-${art}` as const, piece, art,
+  name: `${piece[0].toUpperCase()}${piece.slice(1)}’s ${art === 'sentry' ? 'Sentry' : 'Radar'}`,
+  description: art === 'sentry'
+    ? `See which visible pieces attack your ${piece}’s destinations.`
+    : `Preview the number of opponent replies after each ${piece} move, based on visible information.`,
+})));
+export type PowerId = typeof powers[number]['id'] | typeof tacticalPowers[number]['id'];
+export function powerDetails(id: PowerId) {
+  const power = powers.find(item => item.id === id) ?? tacticalPowers.find(item => item.id === id);
+  if (!power) throw new Error(`Unknown power: ${id}`);
+  return power;
+}
+export function isPowerId(value: unknown): value is PowerId {
+  return powers.some(power => power.id === value) || tacticalPowers.some(power => power.id === value);
+}
 export type CapturedPawn = { side: Side; square: Square };
 export type PowerState = { board: Board; captured: CapturedPawn[]; reveal: Set<string>; message: string; fogOfWar?: boolean };
 export type PowerTarget = { value: string; label: string };
@@ -79,7 +96,7 @@ export function sample<T>(items: readonly T[], count: number, random = Math.rand
 function isSafeAfterPlacement(board: Board, side: Side, square: Square, piece: Piece): boolean {
   const copy = board.map(rank => rank.slice());
   copy[square[0]][square[1]] = piece;
-  return inCheck(board, side) || !inCheck(copy, side);
+  return (inCheck(board, side) || !inCheck(copy, side)) && hasLegalMove(copy, side);
 }
 
 function attackedSquares(board: Board, row: number, col: number): Square[] {
@@ -123,6 +140,7 @@ function attackedSquares(board: Board, row: number, col: number): Square[] {
 export function targets(id: PowerId, state: PowerState, side: Side): PowerTarget[] {
   const { board, captured } = state;
   const options: PowerTarget[] = [];
+  const tactic = tacticalPowers.find(power => power.id === id);
   const visible = state.fogOfWar === false ? null : visibleSquares(board, side);
   if (id === 'radar') return ['Northwest', 'Northeast', 'Southwest', 'Southeast'].map((label, index) => ({ value: String(index), label }));
   if (id === 'sub') return captured.flatMap((pawn, index) => {
@@ -137,9 +155,12 @@ export function targets(id: PowerId, state: PowerState, side: Side): PowerTarget
     const opponentHalf = side === 'white' ? r < board.length / 2 : r >= board.length / 2;
     const valid =
       id === 'scout' || id === 'crossroads' ||
-      (id === 'decoy' && !piece && (!visible || visible.has(`${r},${c}`))) ||
+      (tactic && state.fogOfWar === false && own && piece.type === tactic.piece && legalMoves(board, r, c).length > 0) ||
+      (id === 'decoy' && !piece && (!visible || visible.has(`${r},${c}`)) &&
+        isSafeAfterPlacement(board, side, [r, c], { side, type: 'pawn', decoy: true, decoyTurns: 2 })) ||
       (id === 'upgrade' && own && piece.type === 'pawn' && !piece.upgraded) ||
-      (id === 'field-promotion' && own && piece.type === 'pawn' && opponentHalf) ||
+      (id === 'field-promotion' && own && piece.type === 'pawn' && opponentHalf &&
+        isSafeAfterPlacement(board, side, [r, c], { side, type: 'knight' })) ||
       (id === 'sentry' && own) ||
       (id === 'watch' && own) ||
       (id === 'smoke' && own && piece.type !== 'king' && !piece.concealed) ||
@@ -176,22 +197,71 @@ export function eligiblePowers(state: PowerState, side: Side, banned: readonly P
   });
 }
 
-export function powerOfferPool(state: PowerState, side: Side, banned: readonly PowerId[], used: readonly PowerId[]) {
-  const unused = eligiblePowers(state, side, [...banned, ...used]);
-  if (unused.length) return { available: unused, refreshed: false };
-  const available = eligiblePowers(state, side, banned);
-  if (!available.length) throw new Error('No unbanned power-ups are playable.');
-  return { available, refreshed: true };
+export function powerOfferPool(
+  state: PowerState, side: Side, banned: readonly PowerId[], used: readonly PowerId[],
+  random = Math.random, pending?: readonly PowerId[],
+) {
+  const playable = eligiblePowers(state, side, banned);
+  const unused = playable.filter(id => !used.includes(id));
+  const refreshed = unused.length < 2;
+  const available = refreshed ? playable : unused;
+  const offered = refreshed ? [...unused] : [];
+  const fill = (ids: PowerId[]) => {
+    const candidates = ids.filter(id => !offered.includes(id));
+    const ordered = pending
+      ? [...new Set([...pending.filter(id => candidates.includes(id)), ...candidates])]
+      : sample(candidates, 2, random);
+    offered.push(...ordered.slice(0, 2 - offered.length));
+  };
+  fill(available);
+  if (offered.length < 2) {
+    // Only clear-board games can exhaust the entire pool: fog supplies several untargeted cards.
+    const types = pieceTypes.filter(type => state.board.some((rank, r) => rank.some((piece, c) =>
+      piece?.side === side && piece.type === type && legalMoves(state.board, r, c).length)));
+    const piece = pending ? types[0] : sample(types, 1, random)[0];
+    fill(tacticalPowers.filter(power => power.piece === piece).map(power => power.id));
+  }
+  return { offered, refreshed };
+}
+
+function tacticalPreview(board: Board, side: Side, from: Square, art: 'sentry' | 'radar'): string {
+  // Even with fog off, the other seat's flags (including decoys) are private.
+  const visible = board.map(rank => rank.map(piece => piece && piece.side !== side ? { side: piece.side, type: piece.type } : piece));
+  const name = (square: Square) => squareName(board.length, ...square);
+  if (art === 'sentry') {
+    const destinations = moves(visible, ...from).filter(([r, c]) => visible[r][c]?.side !== side);
+    visible[from[0]][from[1]] = null;
+    const attacks = destinations.map(to => {
+      const attackers = visible.flatMap((rank, r) => rank.flatMap((piece, c) =>
+        piece && piece.side !== side && attackedSquares(visible, r, c).some(([row, col]) => row === to[0] && col === to[1])
+          ? [`${piece.type} ${name([r, c])}`] : []));
+      return `${name(to)}: ${attackers.join(', ') || 'none'}`;
+    });
+    return `Visible attackers · ${attacks.join(' · ')}`;
+  }
+  const replies = distinctMoves(visible, from).map(move => {
+    const next = visible.map(rank => rank.slice());
+    const result = completeMove(next, move);
+    let count = 0;
+    next.forEach((rank, r) => rank.forEach((piece, c) => {
+      if (piece && piece.side !== side) count += distinctMoves(next, [r, c]).length;
+    }));
+    const label = result.rook ? `Castle ${name(result.to)}` : name(result.to);
+    return `${label}${move.promotion ? `=${move.promotion}` : ''}: ${count}`;
+  });
+  return `Projected replies from visible pieces · ${replies.join(' · ') || 'No moves on the visible board'}`;
 }
 
 export function applyPower(state: PowerState, side: Side, id: PowerId, target?: string): PowerState {
-  if (!eligiblePowers(state, side, []).includes(id)) throw new Error(`Power is unavailable: ${id}`);
+  const power = powerDetails(id);
   const choices = targets(id, state, side);
-  if (choices.length && !choices.some(choice => choice.value === target)) throw new Error(`Invalid target for ${id}`);
+  const untargeted = id === 'recon' || id === 'royal' || id === 'expand';
+  if ((state.fogOfWar === false && fogPowers.has(id)) || (!untargeted && !choices.length)) throw new Error(`Power is unavailable: ${id}`);
+  if (untargeted ? target !== undefined : !choices.some(choice => choice.value === target)) throw new Error(`Invalid target for ${id}`);
   let board = state.board.map(rank => rank.map(piece => piece ? { ...piece } : null));
   let captured = state.captured.map(pawn => ({ ...pawn, square: [...pawn.square] as Square }));
   let reveal = new Set(state.reveal);
-  let message: string = powers.find(power => power.id === id)!.name + ' activated.';
+  let message = power.name + ' activated.';
   const addArea = (row: number, col: number, radius: number) => {
     for (let r = Math.max(0, row - radius); r <= Math.min(board.length - 1, row + radius); r++)
       for (let c = Math.max(0, col - radius); c <= Math.min(board.length - 1, col + radius); c++) reveal.add(`${r},${c}`);
@@ -226,7 +296,8 @@ export function applyPower(state: PowerState, side: Side, id: PowerId, target?: 
   } else {
     const [r, c] = target!.split(',').map(Number);
     const piece = board[r][c];
-    if (id === 'scout' || id === 'watch') addArea(r, c, id === 'scout' ? 1 : 2);
+    if ('art' in power) message = tacticalPreview(board, side, [r, c], power.art);
+    else if (id === 'scout' || id === 'watch') addArea(r, c, id === 'scout' ? 1 : 2);
     else if (id === 'crossroads') for (const key of crossroadsSquares(board.length, [r, c])) reveal.add(key);
     else if (id === 'sentry') for (const [mr, mc] of attackedSquares(board, r, c)) reveal.add(`${mr},${mc}`);
     else if (id === 'decoy') board[r][c] = { side, type: 'pawn', decoy: true, decoyTurns: 2 };
@@ -246,24 +317,4 @@ export function applyPower(state: PowerState, side: Side, id: PowerId, target?: 
     }
   }
   return { board, captured, reveal, message };
-}
-
-export function finishTurn(board: Board, movingSide: Side): void {
-  for (let r = 0; r < board.length; r++) for (let c = 0; c < board.length; c++) {
-    const piece = board[r][c];
-    if (!piece || piece.side === movingSide) continue;
-    if (piece.fortified) delete piece.fortified;
-    if (piece.concealed) {
-      piece.concealed--;
-      if (!piece.concealed) delete piece.concealed;
-    }
-    if (piece.decoy) {
-      piece.decoyTurns = (piece.decoyTurns ?? 2) - 1;
-      if (!piece.decoyTurns) board[r][c] = null;
-    }
-  }
-}
-
-export function hasLegalMove(board: Board, side: Side): boolean {
-  return board.some((rank, r) => rank.some((piece, c) => piece?.side === side && legalMoves(board, r, c).length > 0));
 }

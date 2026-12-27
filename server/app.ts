@@ -1,12 +1,16 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
 import { GameStore, HttpError } from './store';
 import { AccountStore, SESSION_TTL_SECONDS } from './accounts';
 import { OidcClient, OidcError, type AuthConfig } from './oidc';
 import { isValidUsername, USERNAME_RULES } from '../src/username';
 import { isUsernameAllowed } from './username-policy';
+import { feedbackPage } from './feedback';
 import type { MatchAction } from '../src/online-match';
+import { isPromotion, type MoveInput, type Square } from '../src/game';
+import { isPowerId } from '../src/powerups';
 
 const securityHeaders = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
 const mime: Record<string, string> = {
@@ -53,9 +57,17 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   }
 }
 
+function parseMove(value: unknown): MoveInput {
+  const move = value as Record<string, unknown> | null;
+  const isSquare = (square: unknown): square is Square => Array.isArray(square) && square.length === 2 && square.every(Number.isInteger);
+  if (!move || !isSquare(move.from) || !isSquare(move.to) || (move.promotion !== undefined && !isPromotion(move.promotion))) {
+    throw new HttpError(400, 'Invalid move.');
+  }
+  return { from: move.from, to: move.to, ...(move.promotion ? { promotion: move.promotion } : {}) };
+}
+
 function parseAction(value: unknown): MatchAction {
   const action = value as Record<string, unknown> | null;
-  const isSquare = (square: unknown) => Array.isArray(square) && square.length === 2 && square.every(Number.isInteger);
   if (!action || typeof action !== 'object' || typeof action.type !== 'string') throw new HttpError(400, 'Invalid action.');
   if (action.type === 'concede' || action.type === 'offer-draw') return { type: action.type };
   if (action.type === 'respond-draw' && typeof action.accept === 'boolean') return { type: 'respond-draw', accept: action.accept };
@@ -63,11 +75,12 @@ function parseAction(value: unknown): MatchAction {
       (action.variant === undefined || action.variant === 'standard' || action.variant === 'chess960')) {
     return { type: 'setup', interval: action.interval, fogOfWar: action.fogOfWar, ...(action.variant === undefined ? {} : { variant: action.variant }) };
   }
-  if (action.type === 'ban' && typeof action.id === 'string') return { type: 'ban', id: action.id as never };
-  if (action.type === 'power' && typeof action.id === 'string' && (action.target === undefined || typeof action.target === 'string')) {
-    return { type: 'power', id: action.id as never, ...(action.target === undefined ? {} : { target: action.target }) };
+  if (action.type === 'ban' && isPowerId(action.id)) return { type: 'ban', id: action.id };
+  if (action.type === 'power' && isPowerId(action.id) && (action.target === undefined || typeof action.target === 'string')) {
+    return { type: 'power', id: action.id, ...(action.target === undefined ? {} : { target: action.target }) };
   }
-  if (action.type === 'move' && isSquare(action.from) && isSquare(action.to)) return { type: 'move', from: action.from as never, to: action.to as never };
+  if (action.type === 'move') return { type: 'move', ...parseMove(action) };
+  if (action.type === 'claim-draw') return { type: 'claim-draw', ...(action.move === undefined ? {} : { move: parseMove(action.move) }) };
   throw new HttpError(400, 'Invalid action.');
 }
 
@@ -92,8 +105,8 @@ function clientKey(req: IncomingMessage, trustProxy: boolean): string {
 }
 
 export type AppOptions = {
-  staticRoot?: string; trustProxy?: boolean; limiter?: RateLimiter; feedbackLimiter?: RateLimiter; authLimiter?: RateLimiter;
-  isShuttingDown?: () => boolean; accounts?: AccountStore; auth?: AuthConfig;
+  staticRoot?: string; trustProxy?: boolean; limiter?: RateLimiter; feedbackLimiter?: RateLimiter; feedbackAuthLimiter?: RateLimiter; feedbackPassword?: string;
+  authLimiter?: RateLimiter; isShuttingDown?: () => boolean; accounts?: AccountStore; auth?: AuthConfig;
 };
 
 export function createHandler(store: GameStore, options: AppOptions = {}) {
@@ -101,6 +114,8 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
   const limiter = options.limiter ?? new RateLimiter(Number(process.env.ROOM_RATE_LIMIT || 30), 10 * 60 * 1000);
   const feedbackLimiter = options.feedbackLimiter ?? new RateLimiter(5, 10 * 60 * 1000);
   const authLimiter = options.authLimiter ?? new RateLimiter(Number(process.env.AUTH_RATE_LIMIT || 60), 10 * 60 * 1000);
+  const feedbackAuthLimiter = options.feedbackAuthLimiter ?? new RateLimiter(10, 10 * 60 * 1000);
+  const feedbackPassword = options.feedbackPassword ?? process.env.FEEDBACK_ADMIN_PASSWORD;
   const trustProxy = options.trustProxy ?? process.env.TRUST_PROXY === 'true';
   const { accounts, auth } = options;
   const secure = auth?.publicUrl.protocol === 'https:';
@@ -210,6 +225,37 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
       } catch {
         return json(res, 503, { status: 'database unavailable' });
       }
+    }
+    if (url.pathname === '/feedback' || url.pathname.startsWith('/feedback/')) {
+      if (!feedbackPassword) return json(res, 503, { error: 'Feedback review is not configured.' });
+      const auth = /^Basic ([A-Za-z0-9+/]+={0,2})$/i.exec(req.headers.authorization || '');
+      const credentials = auth ? Buffer.from(auth[1], 'base64').toString('utf8') : '';
+      const supplied = Buffer.from(credentials);
+      const expected = Buffer.from(`feedback:${feedbackPassword}`);
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+        if (req.headers.authorization && !feedbackAuthLimiter.allow(clientKey(req, trustProxy))) return json(res, 429, { error: 'Too many attempts. Try again later.' });
+        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Feedback", charset="UTF-8"', 'Cache-Control': 'no-store', ...securityHeaders });
+        return res.end('Authentication required.');
+      }
+      if (url.pathname === '/feedback' && (req.method === 'GET' || req.method === 'HEAD')) {
+        const page = feedbackPage(await store.listFeedback());
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+          ...securityHeaders,
+        });
+        return res.end(req.method === 'HEAD' ? undefined : page);
+      }
+      const discard = /^\/feedback\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/discard$/i.exec(url.pathname);
+      if (discard && req.method === 'POST') {
+        let origin: URL;
+        try { origin = new URL(req.headers.origin || ''); } catch { return json(res, 403, { error: 'Invalid request origin.' }); }
+        if (!['http:', 'https:'].includes(origin.protocol) || origin.host !== req.headers.host) return json(res, 403, { error: 'Invalid request origin.' });
+        if (!await store.discardFeedback(discard[1])) return json(res, 404, { error: 'Feedback not found.' });
+        res.writeHead(303, { Location: '/feedback', 'Cache-Control': 'no-store', ...securityHeaders });
+        return res.end();
+      }
+      return json(res, 404, { error: 'Not found.' });
     }
     if (url.pathname === '/api/feedback' && req.method === 'POST') {
       if (!feedbackLimiter.allow(clientKey(req, trustProxy))) return json(res, 429, { error: 'Too many feedback submissions. Try again later.' });

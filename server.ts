@@ -48,7 +48,7 @@ if (dev || process.env.MIGRATE_ON_START === 'true') {
 const handler = createHandler(store, { accounts: new AccountStore(pool), auth, isShuttingDown: () => shuttingDown });
 const vite = dev ? await (await import('vite')).createServer({ server: { middlewareMode: true }, appType: 'spa' }) : null;
 const server = createServer((req, res) => {
-  if (vite && !req.url?.startsWith('/api/') && !['/healthz', '/readyz'].includes(req.url || '')) vite.middlewares(req, res, () => void handler(req, res));
+  if (vite && !req.url?.startsWith('/api/') && !/^\/feedback(?:\/|\?|$)/.test(req.url || '') && !['/healthz', '/readyz'].includes(req.url || '')) vite.middlewares(req, res, () => void handler(req, res));
   else void handler(req, res);
 });
 server.keepAliveTimeout = 65000;

@@ -23,10 +23,14 @@ const urlFor = (user?: { name: string; password: string }) => {
 type Instance = { url: string; pool: pg.Pool; server: Server };
 const instances: Instance[] = [];
 
-async function startInstance(options: { limiter?: RateLimiter; feedbackLimiter?: RateLimiter; authLimiter?: RateLimiter; auth?: AuthConfig; user?: { name: string; password: string } } = {}): Promise<Instance> {
+type StartOptions = {
+  limiter?: RateLimiter; feedbackLimiter?: RateLimiter; feedbackPassword?: string; authLimiter?: RateLimiter; auth?: AuthConfig; user?: { name: string; password: string };
+};
+
+async function startInstance(options: StartOptions = {}): Promise<Instance> {
   const pool = createPool({ connectionString: urlFor(options.user), max: 4 });
   const handler = createHandler(new GameStore(pool), {
-    staticRoot: 'dist', limiter: options.limiter, feedbackLimiter: options.feedbackLimiter, authLimiter: options.authLimiter,
+    staticRoot: 'dist', limiter: options.limiter, feedbackLimiter: options.feedbackLimiter, feedbackPassword: options.feedbackPassword, authLimiter: options.authLimiter,
     ...(options.auth ? { accounts: new AccountStore(pool), auth: options.auth } : {}),
   });
   const server = createServer((req, res) => void handler(req, res));
@@ -85,17 +89,37 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const user = { name: 'night_gambit_test_app', password: `pw-${Date.now()}'"` };
     await ensureAppRole(db, user.name, user.password);
     await ensureAppRole(db, user.name, user.password);
-    const app = await startInstance({ user });
+    const app = await startInstance({ user, feedbackPassword: 'review-password' });
     const created = await call(app.url, '/api/rooms', { method: 'POST' });
     expect(created.status).toBe(201);
     expect((await call(app.url, `/api/rooms/${created.body.id}`, { token: created.body.token })).status).toBe(200);
     const appPool = createPool({ connectionString: urlFor(user), max: 1 });
     expect(await call(app.url, '/api/feedback', { method: 'POST', body: { message: 'A helpful suggestion.' } })).toEqual({ status: 201, body: { ok: true } });
-    await expect(appPool.query('SELECT * FROM feedback')).rejects.toThrow();
+    const authorization = `Basic ${Buffer.from('feedback:review-password').toString('base64')}`;
+    const review = await fetch(`${app.url}/feedback`, { headers: { authorization } });
+    expect(await review.text()).toContain('A helpful suggestion.');
+    const feedback = await appPool.query<{ id: string }>('SELECT id FROM feedback WHERE message = $1', ['A helpful suggestion.']);
+    const deleted = await fetch(`${app.url}/feedback/${feedback.rows[0].id}/discard`, {
+      method: 'POST', headers: { authorization, origin: app.url }, redirect: 'manual',
+    });
+    expect(deleted.status).toBe(303);
+    expect((await appPool.query('SELECT id FROM feedback WHERE id = $1', [feedback.rows[0].id])).rowCount).toBe(0);
     await expect(appPool.query('CREATE TABLE intruder (id int)')).rejects.toThrow();
     await expect(appPool.query('DROP TABLE games')).rejects.toThrow();
     await appPool.end();
     await stopInstance(app);
+  });
+
+  it('lists feedback in chronological order and discards only the requested message', async () => {
+    const app = await startInstance({ feedbackPassword: 'review-password' });
+    const ids = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
+    await db.query(`INSERT INTO feedback (id, message, created_at) VALUES
+      ($1, 'First message', '2020-01-01T00:00:00Z'), ($2, 'Second message', '2020-01-02T00:00:00Z')`, ids);
+    const headers = { authorization: `Basic ${Buffer.from('feedback:review-password').toString('base64')}` };
+    const page = await (await fetch(`${app.url}/feedback`, { headers })).text();
+    expect(page.indexOf('First message')).toBeLessThan(page.indexOf('Second message'));
+    expect((await fetch(`${app.url}/feedback/${ids[0]}/discard`, { method: 'POST', headers: { ...headers, origin: app.url }, redirect: 'manual' })).status).toBe(303);
+    expect((await db.query('SELECT id FROM feedback WHERE id = ANY($1::uuid[])', [ids])).rows).toEqual([{ id: ids[1] }]);
   });
 
   it('stores feedback separately, validates messages, and limits submissions without limiting games', async () => {
@@ -207,10 +231,11 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const whiteView = (await call(server.url, room, { token: white.token })).body;
     expect(whiteView.board[4][3]).toEqual({ side: 'white', type: 'queen' });
     expect(whiteView.notice).toBe('Move stopped at d4.');
+    expect(whiteView.moves).toEqual([{ side: 'white', from: 'd1', to: 'd4', captureSquare: 'd4', capturedType: 'rook' }]);
     const blackView = (await call(server.url, room, { token: black.token })).body;
     expect(blackView).not.toHaveProperty('move');
     expect(blackView.notice).toBe('');
-    expect(blackView.moves).toEqual([{ side: 'white', from: null, to: null }]);
+    expect(blackView.moves).toEqual([{ side: 'white', from: null, to: null, captureSquare: 'd4', capturedType: 'rook' }]);
   });
 
   it('keeps expansion out until the pool refills and preserves historical move coordinates', async () => {
@@ -256,11 +281,14 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     await act(white.token, { type: 'move', from: [7, 1], to: [6, 1] });
     const usedPowers = powers.map(({ id }) => id).filter(id => id !== 'recon' && !banned.includes(id));
     await db.query(`UPDATE games SET snapshot = snapshot || $2::jsonb WHERE id = $1`, [host.id, JSON.stringify({ usedPowers })]);
-    expect(await triggerOffer(12, { type: 'move', from: [2, 2], to: [4, 2] })).toEqual(['recon']);
-    expect((await call(server.url, `${room}/action`, { method: 'POST', token: white.token, body: { type: 'power', id: 'expand' } })).status).toBe(400);
+    expect(await triggerOffer(12, { type: 'move', from: [2, 2], to: [4, 2] })).toEqual(['recon', 'expand']);
+    expect((await view(white.token)).body.pendingResets).toBe(1);
+    expect((await view(black.token)).body).toMatchObject({ pendingResets: 1, offered: [], targets: {} });
     await act(white.token, { type: 'power', id: 'recon' });
     await act(white.token, { type: 'move', from: [8, 1], to: [8, 0] });
-    expect(await triggerOffer(18, { type: 'move', from: [2, 8], to: [3, 8] })).toEqual(['recon', 'expand']);
+    const third = await triggerOffer(18, { type: 'move', from: [2, 8], to: [3, 8] });
+    expect(third).toContain('expand');
+    expect(third).not.toContain('recon');
     await act(white.token, { type: 'power', id: 'expand' });
     await act(white.token, { type: 'move', from: [9, 1], to: [11, 1] });
     const powerUses = [
@@ -283,6 +311,66 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     await db.query(`UPDATE game_events SET payload = payload - 'opponentVisibility' WHERE game_id = $1 AND type = 'move' AND side = 'black'`, [host.id]);
     expect((await view(white.token)).body.moves[1]).toEqual({ side: 'black', from: null, to: null });
     expect((await view(black.token)).body.moves[1]).toEqual({ side: 'black', from: 'd7', to: 'd5' });
+  });
+
+  it('requires a promotion choice, commits it once, and filters the log by destination visibility', async () => {
+    const server = await startInstance();
+    const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
+    const board = Array.from({ length: 8 }, () => Array<{ side: string; type: string } | null>(8).fill(null));
+    board[7][0] = { side: 'white', type: 'king' };
+    board[1][2] = { side: 'white', type: 'pawn' };
+    board[0][7] = { side: 'black', type: 'king' };
+    await db.query(`UPDATE games SET snapshot = snapshot || $2::jsonb WHERE id = $1`, [host.id, JSON.stringify({ board, phase: 'playing' })]);
+    const act = (promotion?: string) => call(server.url, `${room}/action`, {
+      method: 'POST', token: white.token, body: { type: 'move', from: [1, 2], to: [0, 2], promotion },
+    });
+    expect((await act()).status).toBe(422);
+    expect((await act('king')).status).toBe(400);
+    expect((await call(server.url, room, { token: white.token })).body.moves).toEqual([]);
+    expect((await act('rook')).status).toBe(200);
+    const view = (await call(server.url, room, { token: white.token })).body;
+    expect(view.moves).toEqual([{ side: 'white', from: 'c7', to: 'c8', promotion: 'rook' }]);
+    expect(view.board[0][2]).toEqual({ side: 'white', type: 'rook' });
+    expect((await call(server.url, room, { token: black.token })).body.moves).toEqual([{ side: 'white', from: null, to: null }]);
+  });
+
+  it('replays trusted old moves for a declared claim and discloses an incomplete history instead of guessing', async () => {
+    const server = await startInstance();
+    const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
+    const act = async (token: string, body: unknown) => {
+      expect((await call(server.url, `${room}/action`, { method: 'POST', token, body })).status).toBe(200);
+    };
+    const view = async (token: string) => (await call(server.url, room, { token })).body;
+    await act(host.token, { type: 'setup', interval: 6 });
+    const { draft } = await view(white.token);
+    await act(white.token, { type: 'ban', id: draft[0] });
+    await act(black.token, { type: 'ban', id: draft[1] });
+    const cycle = [[[7,6],[5,5]], [[0,6],[2,5]], [[5,5],[7,6]], [[2,5],[0,6]]];
+    for (let i = 0; i < 7; i++) {
+      const [from, to] = cycle[i % 4];
+      await act(i % 2 ? black.token : white.token, { type: 'move', from, to });
+    }
+    await db.query(`UPDATE games SET snapshot = snapshot - 'history' WHERE id = $1`, [host.id]);
+    expect(await view(white.token)).not.toHaveProperty('trackingFrom');
+    const legacy = (await db.query(`UPDATE games SET snapshot = jsonb_set(snapshot - 'history', '{counts,white}', '5') WHERE id = $1 RETURNING snapshot, revision`, [host.id])).rows[0];
+    const views = await Promise.all([view(white.token), view(black.token)]);
+    for (const seat of views) expect(seat.trackingFrom).toBe(8);
+    const migrated = (await db.query(`SELECT snapshot, revision FROM games WHERE id = $1`, [host.id])).rows[0];
+    expect(migrated.snapshot.history.trackingFrom).toBe(8);
+    expect(migrated.revision).toBe(legacy.revision + 1);
+    legacy.snapshot.counts.white = 4;
+    await db.query(`UPDATE games SET snapshot = $2 WHERE id = $1`, [host.id, legacy.snapshot]);
+    await act(black.token, { type: 'claim-draw', move: { from: [2, 5], to: [0, 6] } });
+    const result = await view(white.token);
+    expect(result.moves).toHaveLength(7);
+    expect(result.result).toEqual({ reason: 'threefold', winner: null });
+    expect(result).not.toHaveProperty('history');
   });
 
   it('restores used cards from committed events and repairs a legacy pending offer', async () => {
@@ -337,6 +425,8 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const view = async (token: string) => (await call(server.url, room, { token })).body;
     const move = { type: 'move', from: [1, 4], to: [3, 4] };
     await db.query(`UPDATE games SET snapshot = snapshot || '{"phase":"playing"}'::jsonb WHERE id = $1`, [host.id]);
+    expect((await act(white.token, { type: 'offer-draw' })).status).toBe(400);
+    await db.query(`UPDATE games SET snapshot = snapshot || '{"counts":{"white":18,"black":18},"rewarded":{"white":18,"black":18}}'::jsonb WHERE id = $1`, [host.id]);
     expect((await act(white.token, { type: 'offer-draw' })).status).toBe(200);
     expect((await act(white.token, { type: 'respond-draw', accept: true })).status).toBe(400);
     expect((await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] })).status).toBe(200);
