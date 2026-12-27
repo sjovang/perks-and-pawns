@@ -2,13 +2,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
-import { GameStore, HttpError, type HistoryCursor, type ProfileResponse } from './store';
+import { GameStore, HttpError, type HistoryCursor, type ProfileResponse, type RoomAction } from './store';
 import { AccountStore, SESSION_TTL_SECONDS } from './accounts';
 import { OidcClient, OidcError, type AuthConfig } from './oidc';
 import { isValidUsername, USERNAME_RULES } from '../src/username';
 import { isUsernameAllowed } from './username-policy';
 import { feedbackPage } from './feedback';
-import type { MatchAction } from '../src/online-match';
+import { isReactionEmoji } from '../src/reactions';
 import { isPieceType, isPromotion, type MoveInput, type Square } from '../src/game';
 import { isPowerId } from '../src/powerups';
 
@@ -77,9 +77,10 @@ function parseMove(value: unknown): MoveInput {
   return { from: move.from, to: move.to, ...(move.promotion ? { promotion: move.promotion } : {}) };
 }
 
-function parseAction(value: unknown): MatchAction {
+function parseAction(value: unknown): RoomAction {
   const action = value as Record<string, unknown> | null;
   if (!action || typeof action !== 'object' || typeof action.type !== 'string') throw new HttpError(400, 'Invalid action.');
+  if (action.type === 'react' && isReactionEmoji(action.emoji)) return { type: 'react', emoji: action.emoji };
   if (action.type === 'concede' || action.type === 'offer-draw') return { type: action.type };
   if (action.type === 'respond-draw' && typeof action.accept === 'boolean') return { type: 'respond-draw', accept: action.accept };
   if (action.type === 'setup' && typeof action.interval === 'number' && (action.fogOfWar === undefined || typeof action.fogOfWar === 'boolean') &&

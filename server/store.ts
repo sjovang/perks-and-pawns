@@ -5,6 +5,7 @@ import { rateGame, type RatingRecord } from './rating';
 import { Match, recoverMovePieces, type MatchAction, type MatchEvent, type MatchResult, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
 import { INITIAL_BOARD_SIZE, PromotionRequired, type PieceType, type Promotion, type Side } from '../src/game';
 import { squareName, type PowerId } from '../src/powerups';
+import { REACTION_COOLDOWN_MS, REACTION_VISIBLE_MS, type Reaction, type ReactionEmoji } from '../src/reactions';
 
 export class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -38,12 +39,14 @@ export type PowerLogEntry = { side: Side; power: PowerId; afterMove: number };
 export type SeatPlayer = { username: string; avatar: PieceType; rating: number };
 export type PlayerView = MatchView & {
   host: boolean; joined: boolean; online: boolean; moves: MoveLogEntry[]; powerUses: PowerLogEntry[];
+  opponentReaction: Reaction | null;
   players: Partial<Record<Side, SeatPlayer>>;
   /** Whether the game counts, or counted, for both players' ratings. */
   rated: boolean;
 };
 export type ConfirmedMove = Pick<MoveEvent, 'from' | 'to' | 'castled'> & { boardSize: number };
 export type ActionResult = { ok: true; move?: ConfirmedMove };
+export type RoomAction = MatchAction | { type: 'react'; emoji: ReactionEmoji };
 /** Resolves the requester's signed-in account, or null when signed out. */
 export type AccountLookup = () => Promise<string | null>;
 /** An unfinished game on a signed-in player's profile. It stays listed until it finishes or expires after INACTIVITY. */
@@ -238,6 +241,7 @@ export class GameStore {
     const { rows } = await this.pool.query<{
       snapshot: MatchSnapshot; revision: number; expired: boolean; side: Side | null; seat_expired: boolean | null;
       host: boolean; joined: boolean; online: boolean; history: HistoryEvent[]; user_id: string | null;
+      opponent_reaction: Reaction | null;
       players: (SeatPlayer & { side: Side; rated: boolean })[];
     }>(
       `SELECT g.snapshot, g.revision,
@@ -248,6 +252,10 @@ export class GameStore {
                 SELECT 1 FROM game_seats guest WHERE guest.game_id = g.id AND guest.side <> creator.side
               )) AS joined,
               EXISTS (SELECT 1 FROM game_seats o WHERE o.game_id = g.id AND o.side <> s.side AND o.last_seen_at > now() - $4::interval) AS online,
+              (SELECT jsonb_build_object('emoji', o.reaction_emoji, 'sentAt', floor(extract(epoch FROM o.reaction_sent_at) * 1000))
+               FROM game_seats o
+               WHERE o.game_id = g.id AND o.side <> s.side AND g.status <> 'finished'
+                 AND o.reaction_sent_at > now() - $5 * interval '1 millisecond') AS opponent_reaction,
               ARRAY(
                 SELECT e.payload FROM game_events e
                 WHERE e.game_id = g.id AND s.last_seen_at >= now() - $3::interval
@@ -267,7 +275,7 @@ export class GameStore {
        FROM games g JOIN game_events creator ON creator.game_id = g.id AND creator.seq = 1 AND creator.type = 'created'
        LEFT JOIN game_seats s ON s.game_id = g.id AND s.token_hash = $2
        WHERE g.id = $1`,
-      [id, digest(token), INACTIVITY, PRESENCE],
+      [id, digest(token), INACTIVITY, PRESENCE, REACTION_VISIBLE_MS],
     );
     const row = rows[0];
     if (!row || row.expired) throw notFound();
@@ -312,6 +320,7 @@ export class GameStore {
       ...match.view(row.side),
       ...gameLog(row.history, row.side, this.legacyMovePieces(id, row.revision, row.snapshot, row.history)),
       host: row.host, joined: row.joined, online: row.online, players,
+      opponentReaction: row.opponent_reaction,
       rated: row.snapshot.phase === 'over' ? row.players.some(player => player.rated)
         : !!white && !!black && white.username !== black.username,
     };
@@ -321,7 +330,7 @@ export class GameStore {
    * Applies an action atomically: the game row is locked, and the snapshot and its events commit together.
    * `userId`, when sign-in is enabled, is the requester's account; it replaces the seat's link until the board opens.
    */
-  async act(id: string, token: string, action: MatchAction, userId?: string | null): Promise<ActionResult> {
+  async act(id: string, token: string, action: RoomAction, userId?: string | null): Promise<ActionResult> {
     return this.transaction(async client => {
       const game = await client.query<{ snapshot: MatchSnapshot; host_side: Side; expired: boolean }>(
         `SELECT g.snapshot, e.side AS host_side,
@@ -340,6 +349,17 @@ export class GameStore {
       if (!seat || seat.seat_expired) throw invalidSeat();
       if (action?.type !== 'setup' && seats.rows.length !== 2) throw new HttpError(409, 'Wait for your opponent to join.');
       const { snapshot: saved } = game.rows[0];
+      if (action.type === 'react') {
+        if (pregame(saved.phase) || saved.phase === 'over') throw new HttpError(409, 'Reactions are only available during play.');
+        const sent = await client.query(
+          `UPDATE game_seats SET reaction_emoji = $3, reaction_sent_at = statement_timestamp()
+           WHERE game_id = $1 AND side = $2 AND
+             (reaction_sent_at IS NULL OR reaction_sent_at <= statement_timestamp() - $4 * interval '1 millisecond')`,
+          [id, seat.side, action.emoji, REACTION_COOLDOWN_MS],
+        );
+        if (!sent.rowCount) throw new HttpError(429, 'Wait before sending another reaction.');
+        return { ok: true };
+      }
       if (userId !== undefined && pregame(saved.phase)) {
         const moved = await client.query('UPDATE game_seats SET user_id = $3 WHERE game_id = $1 AND side = $2 AND user_id IS DISTINCT FROM $3', [id, seat.side, userId]);
         if (moved.rowCount) await this.syncPlayers(client, id);

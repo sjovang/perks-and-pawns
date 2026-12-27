@@ -165,6 +165,13 @@ export const migrations: { version: number; name: string; sql: string }[] = [
   },
   {
     version: 7,
+    name: 'seat-reactions',
+    sql: `
+      ALTER TABLE game_seats ADD COLUMN reaction_emoji text, ADD COLUMN reaction_sent_at timestamptz;
+    `,
+  },
+  {
+    version: 8,
     name: 'piece-avatars',
     sql: `
       ALTER TABLE users ADD COLUMN avatar text NOT NULL DEFAULT 'pawn'

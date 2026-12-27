@@ -5,7 +5,9 @@ import { boardBorder, completesPromotion, INITIAL_BOARD_SIZE, pawnStartRow, prom
 import { isAreaPower, previewPowerArea, radarOptions, reconcilePowerStage, type BoardPowerTarget, type PowerStage } from './power-interaction';
 import { powerDetails, squareFile, squareName, squareRank, type PowerId } from './powerups';
 import type { MatchAction } from './online-match';
-import type { ActionResult, ConfirmedMove, GameStore, PlayerView, SeatPlayer } from '../server/store';
+import type { ActionResult, ConfirmedMove, GameStore, PlayerView as RoomView, SeatPlayer } from '../server/store';
+import { isReactionEmoji, REACTIONS, REACTION_COOLDOWN_MS, type Reaction, type ReactionEmoji } from './reactions';
+import { reactionIcon } from './reaction-icon';
 import { canAnimateLanding, matchFeedback, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
 import { GameSound } from './game-sound';
 import { sprite } from './piece-art';
@@ -13,6 +15,8 @@ import { renderPowerCard } from './power-card';
 import { renderShowcase } from './showcase';
 import { initAccount } from './account';
 import { initProfile, seatKey } from './profile';
+
+type PlayerView = Omit<RoomView, 'opponentReaction'>;
 
 function element<T extends Element>(selector: string): T {
   const result = document.querySelector<T>(selector);
@@ -31,6 +35,11 @@ const precisionButton = element<HTMLButtonElement>('#board-precision');
 const precisionHint = element<HTMLParagraphElement>('#board-precision-hint');
 const moveLayer = element<HTMLDivElement>('#board-move-layer');
 const moveFeedback = element<HTMLParagraphElement>('#board-move-feedback');
+const matchToolbar = element<HTMLDivElement>('#match-toolbar');
+const reactionButtons = element<HTMLDivElement>('#reaction-buttons');
+const ownReactionStatus = element<HTMLDivElement>('#own-reaction');
+const opponentReactionStatus = element<HTMLDivElement>('#opponent-reaction');
+const reactionFeedback = element<HTMLSpanElement>('#reaction-feedback');
 const captureGlimpseTip = element<HTMLDivElement>('#capture-glimpse-tip');
 const gameSound = new GameSound();
 for (const event of ['click', 'keydown']) {
@@ -428,8 +437,12 @@ function renderRoomStatus(view: PlayerView) {
   setText(perk, moves === null ? '' : moves > 0 ? `Your next perk · ${moves} ${moves === 1 ? 'move' : 'moves'} left`
     : view.phase === 'choice' && view.side === view.turn ? 'Your perk is ready' : 'Your perk is due next turn');
   const activeMatch = view.joined && view.phase !== 'over';
+  matchToolbar.hidden = !activeMatch;
+  if (!activeMatch) {
+    ownReactionStatus.replaceChildren();
+    opponentReactionStatus.replaceChildren();
+  }
   element<HTMLElement>('#reconnect').hidden = !activeMatch || view.online;
-  element<HTMLElement>('#match-actions').hidden = !activeMatch;
   offerDrawButton.disabled = !view.canOfferDraw;
   offerControl.tabIndex = offerDrawButton.disabled ? 0 : -1;
   setText(element('#offer-tip'), view.drawOffer ? 'A draw offer is pending.'
@@ -744,19 +757,10 @@ function animateMove(from: Square, to: Square, impact?: Square, victim?: Piece |
   return duration;
 }
 
-function animateCapture({ square, value }: NonNullable<ReturnType<typeof matchFeedback>['impact']>, delay: number) {
-  const target = boardSquare(...square);
-  if (!target || document.hidden) return;
-  const rect = target.getBoundingClientRect();
-  if (!rect.width || !rect.height) return;
-  const layer = moveLayer.getBoundingClientRect();
+function createImpact(value: number, delay = 0) {
   const impact = document.createElement('div');
   impact.className = 'capture-impact';
   impact.dataset.value = String(value);
-  Object.assign(impact.style, {
-    left: `${rect.left - layer.left}px`, top: `${rect.top - layer.top}px`,
-    width: `${rect.width}px`, height: `${rect.height}px`,
-  });
   impact.style.setProperty('--impact-delay', `${delay}ms`);
   const sparkCount = 3 + value;
   for (let index = 0; index < sparkCount; index++) {
@@ -767,8 +771,22 @@ function animateCapture({ square, value }: NonNullable<ReturnType<typeof matchFe
     spark.style.setProperty('--spark-y', `${Math.sin(angle) * distance}%`);
     impact.append(spark);
   }
-  moveLayer.querySelector('.capture-impact')?.remove();
   impact.addEventListener('animationend', event => { if (event.target === impact) impact.remove(); });
+  return impact;
+}
+
+function animateCapture({ square, value }: NonNullable<ReturnType<typeof matchFeedback>['impact']>, delay: number) {
+  const target = boardSquare(...square);
+  if (!target || document.hidden) return;
+  const rect = target.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const layer = moveLayer.getBoundingClientRect();
+  const impact = createImpact(value, delay);
+  Object.assign(impact.style, {
+    left: `${rect.left - layer.left}px`, top: `${rect.top - layer.top}px`,
+    width: `${rect.width}px`, height: `${rect.height}px`,
+  });
+  moveLayer.querySelector('.capture-impact')?.remove();
   moveLayer.append(impact);
 }
 
@@ -1226,6 +1244,60 @@ async function sendAction(action: MatchAction, onError = showError) {
   }
 }
 
+function setReactionsAvailable(available: boolean) {
+  for (const button of reactionButtons.children) {
+    if (available) button.removeAttribute('aria-disabled');
+    else button.setAttribute('aria-disabled', 'true');
+  }
+}
+
+function renderReaction(status: HTMLElement, player: string, emoji: ReactionEmoji) {
+  const splash = document.createElement('div');
+  splash.className = 'reaction-splash';
+  const sticker = document.createElement('div');
+  sticker.className = 'reaction-sticker';
+  sticker.setAttribute('aria-hidden', 'true');
+  sticker.append(reactionIcon(emoji), player);
+  const impact = createImpact(5);
+  impact.setAttribute('aria-hidden', 'true');
+  const label = document.createElement('span');
+  label.className = 'sr-only';
+  label.textContent = `${player}: ${REACTIONS[emoji]}`;
+  splash.append(impact, sticker, label);
+  splash.addEventListener('animationend', event => { if (event.target === splash) splash.remove(); });
+  status.replaceChildren(splash);
+}
+
+async function sendReaction(emoji: ReactionEmoji) {
+  if (!roomId || matchToolbar.hidden) return;
+  setReactionsAvailable(false);
+  setText(reactionFeedback, 'Sending reaction…');
+  try {
+    await request<ActionResult>(`/api/rooms/${roomId}/action`, 'POST', { type: 'react', emoji });
+    setText(reactionFeedback, '');
+    if (!matchToolbar.hidden) renderReaction(ownReactionStatus, 'You', emoji);
+  } catch (error) {
+    if (error instanceof RequestError && error.status === 429) {
+      setText(reactionFeedback, 'Wait before reacting again.');
+    } else {
+      setText(reactionFeedback, 'Couldn’t send reaction. Try again.');
+      setReactionsAvailable(true);
+      return;
+    }
+  }
+  window.setTimeout(() => {
+    setReactionsAvailable(true);
+    setText(reactionFeedback, '');
+  }, REACTION_COOLDOWN_MS);
+}
+
+let lastOpponentReaction = 0;
+function showOpponentReaction(reaction: Reaction | null) {
+  if (!reaction || reaction.sentAt <= lastOpponentReaction) return;
+  lastOpponentReaction = reaction.sentAt;
+  renderReaction(opponentReactionStatus, 'Opponent', reaction.emoji);
+}
+
 function positionPowerLogCard(card: HTMLElement, trigger: HTMLElement) {
   const anchor = trigger.getBoundingClientRect();
   const { width, height } = card.getBoundingClientRect();
@@ -1312,7 +1384,7 @@ async function refresh(force = false) {
   if (!roomId || !secret || isMoving || (sending && !force)) return;
   const generation = requestGeneration;
   try {
-    const next = await request<PlayerView>(`/api/rooms/${roomId}`);
+    const { opponentReaction, ...next } = await request<RoomView>(`/api/rooms/${roomId}`);
     const previousMoveCount = remote?.moves.length ?? 0;
     const previousPowerCount = remote?.powerUses.length ?? 0;
     if (generation !== requestGeneration || next.moves.length < previousMoveCount || next.powerUses.length < previousPowerCount) return;
@@ -1331,6 +1403,7 @@ async function refresh(force = false) {
     const isPregame = !next.joined || next.phase === 'setup' || next.phase === 'ban';
     pregame.hidden = !isPregame;
     game.hidden = isPregame;
+    if (!isPregame && next.phase !== 'over') showOpponentReaction(opponentReaction);
     if (!changed) return;
     board = next.board;
     turn = next.turn;
@@ -1483,6 +1556,19 @@ function syncPowerLogCard(event: Event) {
 }
 window.addEventListener('scroll', syncPowerLogCard, { capture: true, passive: true });
 window.addEventListener('resize', syncPowerLogCard);
+for (const emoji of Object.keys(REACTIONS)) {
+  if (!isReactionEmoji(emoji)) continue;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'text-button';
+  button.setAttribute('aria-label', `Send ${REACTIONS[emoji].toLowerCase()} reaction`);
+  button.title = REACTIONS[emoji];
+  button.append(reactionIcon(emoji));
+  button.addEventListener('click', () => {
+    if (!button.hasAttribute('aria-disabled')) void sendReaction(emoji);
+  });
+  reactionButtons.append(button);
+}
 offerDrawButton.addEventListener('click', () => void sendAction({ type: 'offer-draw' }));
 offerControl.addEventListener('pointerdown', () => {
   if (!offerDrawButton.disabled) return;
