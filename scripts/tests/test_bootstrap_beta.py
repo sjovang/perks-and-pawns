@@ -132,17 +132,78 @@ class BootstrapTests(unittest.TestCase):
     @patch.object(bootstrap, "az")
     def test_federation_creates_both_exact_subjects_and_rejects_drift(self, az):
         az.return_value = []
-        bootstrap.ensure_federation(CLIENT_ID, "owner/repo")
+        bootstrap.ensure_federation(CLIENT_ID, "owner/repo", "repo:owner@1/repo@2")
         created = [json.loads(c.args[-1]) for c in az.call_args_list[1:]]
         self.assertEqual([x["subject"] for x in created], [
-            "repo:owner/repo:ref:refs/heads/main", "repo:owner/repo:environment:beta"
+            "repo:owner@1/repo@2:ref:refs/heads/main",
+            "repo:owner@1/repo@2:environment:beta",
         ])
         self.assertTrue(all(x["issuer"] == bootstrap.ISSUER and x["audiences"] == [bootstrap.AUDIENCE]
                             for x in created))
         az.reset_mock()
         az.return_value = [{"name": "github-main", "issuer": "https://wrong"}]
         with self.assertRaises(bootstrap.BootstrapError):
-            bootstrap.ensure_federation(CLIENT_ID, "owner/repo")
+            bootstrap.ensure_federation(CLIENT_ID, "owner/repo", "repo:owner@1/repo@2")
+        self.assertEqual(az.call_count, 1)
+
+    @patch.object(bootstrap, "github")
+    def test_oidc_subject_prefix_supports_default_formats_and_rejects_unexpected_settings(self, github):
+        for immutable, prefix in (
+            (False, "repo:owner/repo"),
+            (True, "repo:owner@1/repo@2"),
+        ):
+            github.return_value = {"use_default": True, "use_immutable_subject": immutable,
+                                   "sub_claim_prefix": prefix}
+            self.assertEqual(bootstrap.oidc_subject_prefix("owner/repo"), prefix)
+        for template in (
+            {"use_default": False, "use_immutable_subject": True, "sub_claim_prefix": "repo:owner@1/repo@2"},
+            {"use_default": True, "use_immutable_subject": True, "sub_claim_prefix": "repo:other@1/repo@2"},
+            {"use_default": True, "use_immutable_subject": True, "sub_claim_prefix": "repo:owner/repo"},
+            {"use_default": True},
+        ):
+            github.return_value = template
+            with self.subTest(template=template), self.assertRaises(bootstrap.BootstrapError):
+                bootstrap.oidc_subject_prefix("owner/repo")
+
+    @patch.object(bootstrap, "az")
+    def test_updates_only_matching_legacy_federated_credentials(self, az):
+        az.return_value = [
+            {"name": name, "issuer": bootstrap.ISSUER, "audiences": [bootstrap.AUDIENCE],
+             "subject": f"repo:owner/repo:{context}"}
+            for name, context in (("github-main", "ref:refs/heads/main"),
+                                  ("github-beta", "environment:beta"))
+        ]
+        bootstrap.ensure_federation(CLIENT_ID, "owner/repo", "repo:owner@1/repo@2")
+        updates = [c.args for c in az.call_args_list[1:]]
+        self.assertEqual(len(updates), 2)
+        self.assertTrue(all(c[:4] == ("ad", "app", "federated-credential", "update") for c in updates))
+        self.assertEqual([json.loads(c[-1])["subject"] for c in updates], [
+            "repo:owner@1/repo@2:ref:refs/heads/main",
+            "repo:owner@1/repo@2:environment:beta",
+        ])
+        self.assertTrue(all("name" not in json.loads(c[-1]) for c in updates))
+
+    @patch.object(bootstrap, "az")
+    def test_federation_checks_all_existing_credentials_before_updating(self, az):
+        az.return_value = [
+            {"name": "github-main", "issuer": bootstrap.ISSUER, "audiences": [bootstrap.AUDIENCE],
+             "subject": "repo:owner/repo:ref:refs/heads/main"},
+            {"name": "github-beta", "issuer": "unexpected", "audiences": [bootstrap.AUDIENCE],
+             "subject": "repo:owner/repo:environment:beta"},
+        ]
+        with self.assertRaises(bootstrap.BootstrapError):
+            bootstrap.ensure_federation(CLIENT_ID, "owner/repo", "repo:owner@1/repo@2")
+        self.assertEqual(az.call_count, 1)
+
+    @patch.object(bootstrap, "az")
+    def test_existing_matching_federated_credentials_are_left_unchanged(self, az):
+        az.return_value = [
+            {"name": name, "issuer": bootstrap.ISSUER, "audiences": [bootstrap.AUDIENCE],
+             "subject": f"repo:owner@1/repo@2:{context}"}
+            for name, context in (("github-main", "ref:refs/heads/main"),
+                                  ("github-beta", "environment:beta"))
+        ]
+        bootstrap.ensure_federation(CLIENT_ID, "owner/repo", "repo:owner@1/repo@2")
         self.assertEqual(az.call_count, 1)
 
     @patch.object(bootstrap, "az")
@@ -226,9 +287,10 @@ class BootstrapTests(unittest.TestCase):
 
     @patch("builtins.input", return_value="no")
     @patch.object(bootstrap, "ensure_environment")
+    @patch.object(bootstrap, "oidc_subject_prefix", return_value="repo:owner/repo")
     @patch.object(bootstrap, "command")
     @patch.object(bootstrap, "az", return_value={"tenantId": "tenant"})
-    def test_declined_confirmation_makes_no_changes(self, az, command, environment, user_input):
+    def test_declined_confirmation_makes_no_changes(self, az, command, prefix, environment, user_input):
         with self.assertRaisesRegex(bootstrap.BootstrapError, "Cancelled"):
             bootstrap.bootstrap(config(allow_unreviewed=True))
         environment.assert_not_called()
@@ -240,15 +302,16 @@ class BootstrapTests(unittest.TestCase):
     @patch.object(bootstrap, "ensure_federation")
     @patch.object(bootstrap, "ensure_app", return_value={"appId": CLIENT_ID})
     @patch.object(bootstrap, "ensure_environment")
+    @patch.object(bootstrap, "oidc_subject_prefix", return_value="repo:owner@1/repo@2")
     @patch.object(bootstrap, "command")
     @patch.object(bootstrap, "az")
-    def test_bootstrap_orchestrates_all_prerequisites(self, az, command, environment, app,
+    def test_bootstrap_orchestrates_all_prerequisites(self, az, command, prefix, environment, app,
                                                      federation, principal, roles, values):
         az.side_effect = [{"tenantId": "tenant"}, {"tenantId": "tenant"}] + [None] * len(bootstrap.PROVIDERS)
         settings = config(allow_unreviewed=True, yes=True)
         bootstrap.bootstrap(settings)
         environment.assert_called_once_with(settings)
-        federation.assert_called_once_with(CLIENT_ID, "owner/repo")
+        federation.assert_called_once_with(CLIENT_ID, "owner/repo", "repo:owner@1/repo@2")
         roles.assert_called_once_with(settings, "principal")
         values.assert_called_once_with(settings, CLIENT_ID, "tenant")
         registrations = [c.args for c in az.call_args_list if c.args[:2] == ("provider", "register")]
