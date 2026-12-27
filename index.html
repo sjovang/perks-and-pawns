@@ -11,6 +11,7 @@
 </head>
 <body>
   <div class="app-shell">
+    <a class="skip-link power-confirm room-link" href="#main-content">Skip to main content</a>
     <header class="topbar">
       <a class="brand" href="/" aria-label="Perks &amp; Pawns lobby">
         <span class="brand-mark" aria-hidden="true">
@@ -30,7 +31,7 @@
       </div>
     </header>
 
-    <main>
+    <main id="main-content" tabindex="-1">
       <section id="lobby" class="lobby" hidden>
         <h1>Chess, in the dark.</h1>
         <p>Challenge a friend to a private game of chess with fog of war and unpredictable power plays.</p>
@@ -64,7 +65,7 @@
           <h2 id="profile-games-title">Game history</h2>
           <p class="profile-note" id="profile-games-note">Finished games, newest first. Scores show your points first.</p>
           <table id="profile-games" class="profile-games" aria-labelledby="profile-games-title" aria-describedby="profile-games-note" hidden>
-            <thead><tr><th scope="col">Opponent</th><th scope="col">Score</th><th scope="col">Result</th></tr></thead>
+            <thead><tr><th scope="col">Opponent</th><th scope="col" class="profile-score-heading">Score</th><th scope="col">Result</th></tr></thead>
             <tbody id="profile-game-rows"></tbody>
           </table>
           <p id="profile-games-status" class="profile-games-status" role="status" tabindex="-1"></p>
@@ -292,7 +293,9 @@
     </form>
   </dialog>
   <dialog id="feedback-dialog" class="info-dialog" aria-labelledby="feedback-title">
-    <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
+    <form method="dialog"><button class="dialog-close" aria-label="Close">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+    </button></form>
     <h2 id="feedback-title">Send feedback</h2>
     <form id="feedback-form" class="feedback-form">
       <p>Tell us what you think. Please don’t include personal information or game links.</p>
@@ -315,7 +318,9 @@
     </div>
   </dialog>
   <dialog id="info-dialog" class="info-dialog" aria-labelledby="dialog-title">
-    <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
+    <form method="dialog"><button class="dialog-close" aria-label="Close">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+    </button></form>
     <h2 id="dialog-title">Field manual</h2>
     <div class="field-manual">
       <section>
