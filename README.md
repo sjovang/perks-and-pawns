@@ -41,6 +41,10 @@ A gold `+` badge marks your piece attacking an unseen opponent, and a dashed gol
 
 Move dots show possible attempts based only on visible information; hidden pieces do not shorten the preview or get a capture ring. A rook, bishop, or queen attempting to move beyond an unseen opponent stops on that opponent's square and captures it. For example, a queen attempting to reach h4 through an unseen queen on g5 instead captures on g5. Pawns cannot capture forward: a blocked double advance stops after the first clear step. A player must actually move a piece to finish their turn. A blocked attempt with no progress does not count as a move or permit passing: the same player must make a legal move before the opponent can act.
 
+## Match controls
+
+During a match, **Concede** ends the game in your opponent's favor. You can **Offer draw** on your turn before moving. Your opponent must accept or decline before making their move; declining clears the offer and play continues. If an opponent disconnects, copy the game link from the player area and ask them to reopen it in the browser they joined from.
+
 ## Power-ups
 
 Before play, the host chooses a frequency of 6, 8, or 10 completed moves **per player**. White and then Black each select and confirm a different ban from a row of five randomly drawn cards. On narrow screens, scroll the row sideways to see all five. The status above the board shows when your next power is due. When it's due, choose from up to two playable cards before making your regular move. You can dismiss an in-game power offer to review the board or help, then resume it from the game view. Return to the lobby to create a game with a new setup and draft.
