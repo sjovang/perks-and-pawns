@@ -32,7 +32,7 @@ param appDbUser string = 'game_app'
 @secure()
 param appDbPassword string
 
-param postgresSku string = 'Standard_B1ms'
+param postgresSku string = 'Standard_B2s'
 param postgresStorageGb int = 32
 
 @description('Email for budget and storage alerts. Leave empty to skip alerts and the budget.')
