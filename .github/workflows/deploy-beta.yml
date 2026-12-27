@@ -23,7 +23,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: beta
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
