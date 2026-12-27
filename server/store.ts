@@ -3,8 +3,9 @@ import type pg from 'pg';
 import { latestSchemaVersion } from './db';
 import { rateGame, type RatingRecord } from './rating';
 import { Match, recoverMovePieces, type MatchAction, type MatchEvent, type MatchResult, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
-import { INITIAL_BOARD_SIZE, PromotionRequired, type Promotion, type Side } from '../src/game';
-import { squareName, type PowerId } from '../src/powerups';
+import { PromotionRequired, type Side } from '../src/game';
+import { gameLog, type HistoryEvent } from '../src/game-log';
+export type { MoveLogEntry, PowerLogEntry } from '../src/game-log';
 
 export class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -27,17 +28,10 @@ const newToken = () => randomBytes(24).toString('base64url');
 const digest = (token: string) => createHash('sha256').update(token).digest();
 type EventRow = { type: string; side?: Side | null } & Record<string, unknown>;
 
-export type MoveLogEntry = {
-  side: Side; from: string | null; to: string | null;
-  piece?: MoveEvent['piece'];
-  promotion?: Promotion; castled?: boolean;
-  captureSquare?: string; capturedType?: NonNullable<MoveEvent['capture']>['type'];
-};
-export type PowerLogEntry = { side: Side; power: PowerId; afterMove: number };
 /** A signed-in player's username and rating. After a rated game, `rating` is the rating that game produced. */
 export type SeatPlayer = { username: string; rating: number };
-export type PlayerView = MatchView & {
-  host: boolean; joined: boolean; online: boolean; moves: MoveLogEntry[]; powerUses: PowerLogEntry[];
+export type PlayerView = MatchView & ReturnType<typeof gameLog> & {
+  host: boolean; joined: boolean; online: boolean;
   players: Partial<Record<Side, SeatPlayer>>;
   /** Whether the game counts, or counted, for both players' ratings. */
   rated: boolean;
@@ -63,42 +57,11 @@ export type ProfileResponse = {
   username: string | null; rating: number; record?: PlayerRecord; active?: ActiveGame[]; moreActive?: boolean; games: FinishedGame[]; next: string | null;
 };
 
-type HistoryEvent = Extract<MatchEvent, { type: 'setup' | 'move' | 'power' }>;
 const pregame = (phase: MatchSnapshot['phase']) => phase === 'setup' || phase === 'ban';
 
 function restore(snapshot: MatchSnapshot, history: HistoryEvent[]) {
   const used = snapshot.usedPowers ?? history.flatMap(event => event.type === 'power' ? [event.power] : []);
   return Match.fromSnapshot(snapshot, used, history);
-}
-
-function gameLog(events: HistoryEvent[], side: Side, legacyPieces?: ReturnType<typeof recoverMovePieces>) {
-  const moves: MoveLogEntry[] = [];
-  const powerUses: PowerLogEntry[] = [];
-  let boardSize = INITIAL_BOARD_SIZE;
-  for (const event of events) {
-    if (event.type === 'setup') continue;
-    if (event.type === 'power') {
-      powerUses.push({ side: event.side, power: event.power, afterMove: moves.length });
-      if (event.power === 'expand') boardSize += 2;
-      continue;
-    }
-    const own = event.side === side;
-    const fromVisible = own || event.opponentVisibility?.from;
-    const toVisible = own || event.opponentVisibility?.to;
-    const captured = event.capture && (own || event.capture.side === side) ? event.capture : null;
-    const piece = event.piece ?? legacyPieces?.[moves.length] ?? (event.promoted ? 'pawn' : event.castled ? 'king' : undefined);
-    moves.push({
-      side: event.side,
-      from: fromVisible ? squareName(boardSize, ...event.from) : null,
-      to: toVisible || captured ? squareName(boardSize, ...event.to) : null,
-      ...(piece && (fromVisible || toVisible) ? { piece } : {}),
-      ...(event.promoted && toVisible ? { promotion: event.promotion ?? 'queen' } : {}),
-      ...(event.castled && (own || (event.opponentVisibility?.from && event.opponentVisibility.to)) ? { castled: true } : {}),
-      // Capture feedback describes the piece taken or lost, never the hidden attacker.
-      ...(captured ? { captureSquare: squareName(boardSize, ...captured.square), capturedType: captured.type } : {}),
-    });
-  }
-  return { moves, powerUses };
 }
 
 export class GameStore {

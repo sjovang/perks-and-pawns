@@ -1,7 +1,9 @@
 import '@fontsource/dm-mono/latin-400.css';
 import '@fontsource/dm-mono/latin-500.css';
 import '../styles.css';
-import { boardBorder, completesPromotion, INITIAL_BOARD_SIZE, pawnStartRow, promotions, type Board, type MoveInput, type Piece, type Side, type Square } from './game';
+import { boardBorder, completesPromotion, INITIAL_BOARD_SIZE, pawnStartRow, PromotionRequired, promotions, type Board, type MoveInput, type Piece, type Side, type Square } from './game';
+import { difficulties } from './computer';
+import { Practice, practiceKey } from './practice';
 import { isAreaPower, previewPowerArea, radarOptions, reconcilePowerStage, type BoardPowerTarget, type PowerStage } from './power-interaction';
 import { powerDetails, squareFile, squareName, squareRank, type PowerId } from './powerups';
 import type { MatchAction } from './online-match';
@@ -72,6 +74,7 @@ const inviteFeedback = element<HTMLElement>('#invite-feedback');
 const intervalOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="power-interval"]')];
 const fogOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="fog-of-war"]')];
 const variantOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="variant"]')];
+const difficultyOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="difficulty"]')];
 const setupStart = element<HTMLButtonElement>('#setup-start');
 const powerReview = element<HTMLButtonElement>('#power-review');
 const banConfirm = element<HTMLButtonElement>('#ban-confirm');
@@ -100,6 +103,9 @@ let phase: 'setup' | 'ban' | 'choice' | 'target' | 'playing';
 let remote: PlayerView | null = null;
 const onProfilePage = location.pathname === '/profile';
 let roomId = onProfilePage ? null : new URLSearchParams(location.search).get('game');
+const practiceRoute = !onProfilePage && roomId === null ? new URLSearchParams(location.search).get('practice') : null;
+let practice: Practice | null = null;
+let computerWorker: Worker | null = null;
 let secret = roomId ? localStorage.getItem(seatKey(roomId)) : null;
 let sending = false;
 let starting = false;
@@ -202,8 +208,8 @@ function updatePowerControls() {
   powerResume.hidden = stage?.mode !== 'review';
   targetPrompt.hidden = !targeting;
   powerActivation.hidden = !previewing;
-  for (const option of [...intervalOptions, ...fogOptions, ...variantOptions]) option.disabled = pending;
-  setupStart.textContent = pending && stage?.kind === 'setup' ? 'Saving settings…' : 'Save settings';
+  for (const option of [...intervalOptions, ...fogOptions, ...variantOptions, ...difficultyOptions]) option.disabled = pending;
+  setupStart.textContent = pending && stage?.kind === 'setup' ? 'Saving settings…' : practice ? 'Start practice' : 'Save settings';
   setPowerButtonPending(setupStart, pending);
   setText(element('#setup-error'), stage?.kind === 'setup' ? error : '');
   banConfirm.disabled = !stage?.ban;
@@ -265,7 +271,7 @@ function resetPowerTarget() {
 
 function syncPowerPhase(next: PlayerView) {
   const previous = powerStage;
-  powerStage = reconcilePowerStage(previous, roomId, next);
+  powerStage = reconcilePowerStage(previous, practice?.id ?? roomId, next);
   phase = powerStage?.mode === 'target' ? 'target' : next.phase === 'over' ? 'playing' : next.phase;
   if (powerStage === previous) return false;
   if (powerDialog.open) powerDialog.close();
@@ -277,12 +283,20 @@ function syncPowerPhase(next: PlayerView) {
 
 async function submitPowerAction(action: Extract<MatchAction, { type: 'setup' | 'ban' | 'power' }>) {
   const stage = powerStage;
-  if (!stage || stage.pending || sending || !roomId) return;
+  if (!stage || stage.pending || sending || (!roomId && !practice)) return;
+  if (action.type === 'setup' && practice?.replacing &&
+      !window.confirm('Replace your unfinished practice game? Your previous game will be lost.')) return;
   stage.pending = true;
   stage.error = '';
   updatePowerControls();
   await sendAction(action, error => {
     if (powerStage !== stage) return;
+    if (practice) {
+      stage.pending = false;
+      stage.error = practiceError(error);
+      updatePowerControls();
+      return;
+    }
     const status = (error as { status?: number } | null)?.status;
     const rejected = status === 400 || status === 409;
     stage.pending = false;
@@ -397,7 +411,7 @@ function setText(element: HTMLElement, text: string) {
 
 function roomStatus(view: PlayerView): [heading: string, detail: string] {
   const ownTurn = view.side === view.turn;
-  const opponent = sideName(view.side === 'white' ? 'black' : 'white');
+  const opponent = practice ? 'Computer' : sideName(view.side === 'white' ? 'black' : 'white');
   if (view.phase === 'over') {
     const result = view.result;
     if (!result) return ['Game over', ''];
@@ -409,12 +423,13 @@ function roomStatus(view: PlayerView): [heading: string, detail: string] {
       'fifty-move': 'By the 50-move rule.', 'seventy-five-move': 'By the 75-move rule.',
     }[result.reason]];
   }
+  if (practice && view.drawOffer === view.side) return ['Computer is considering your draw offer', ''];
   if (view.phase === 'choice') return ownTurn
     ? [phase === 'target' ? 'Pick a target for your perk' : 'Choose a perk', view.checked ? 'Your king is in check. Perks come before your move.' : 'Use it before your regular move.']
     : [`${opponent} is choosing a perk`, 'Their regular move comes next.'];
   if (ownTurn && view.checked) return ['Your king is in check', moveNotice || view.notice || 'Make a move that gets your king to safety.'];
   if (ownTurn) return ['Your move', moveNotice || view.notice || (selected ? 'Choose a highlighted destination.' : 'Select a piece to see its possible moves.')];
-  return [`${opponent} to move`, moveNotice];
+  return [practice ? 'Computer is thinking' : `${opponent} to move`, moveNotice];
 }
 
 function renderRoomStatus(view: PlayerView) {
@@ -442,7 +457,8 @@ function renderRoomStatus(view: PlayerView) {
   for (const side of ['white', 'black'] as const) {
     const own = side === view.side;
     const player = view.players[side];
-    renderSeat(side, player?.username, own);
+    const computer = own ? null : practice;
+    renderSeat(side, computer ? 'Computer' : player?.username, own);
     const rating = element<HTMLElement>(`#${side}-rating`);
     const ratingText = player ? String(player.rating) : '';
     if (rating.dataset.value !== ratingText) {
@@ -459,8 +475,9 @@ function renderRoomStatus(view: PlayerView) {
     card.classList.toggle('in-check', checked);
     indicator.classList.toggle('in-check', checked);
     // The corner frame shows whose turn it is; screen readers still hear it.
-    indicator.classList.toggle('sr-only', active && !offline && !checked);
-    setText(indicator, !own && !view.joined ? 'Seat open' : offline ? 'Disconnected' : checked ? 'In check' : active ? 'To move' : '');
+    indicator.classList.toggle('sr-only', active && !offline && !checked && !computer);
+    setText(indicator, computer ? computer.difficulty : !own && !view.joined ? 'Seat open'
+      : offline ? 'Disconnected' : checked ? 'In check' : active ? 'To move' : '');
     element<HTMLElement>(`#${side}-status`).hidden = !player && !indicator.textContent;
   }
 
@@ -500,8 +517,15 @@ function ratingNotice(view: PlayerView): string {
 function renderPregame(view: PlayerView) {
   const setup = powerStage?.kind === 'setup';
   const banning = view.banned.length ? 'black' : 'white';
-  invitePanel.hidden = !view.host;
+  invitePanel.hidden = !!practice || !view.host;
   setupPanel.hidden = !setup;
+  element<HTMLElement>('#difficulty-row').hidden = !practice;
+  if (practice) {
+    setText(pregameTitle, setup ? 'Play computer' : powerStage ? 'Power-up draft' : 'Computer is choosing a ban');
+    setText(element('#pregame-detail'), `You’re ${sideName(view.side)}. White bans first and moves first.`);
+    setText(element('#pregame-rating'), 'Unrated practice. Progress is saved in this browser only.');
+    return;
+  }
   setText(pregameTitle, setup ? 'Game setup' : !view.joined ? 'Waiting for your opponent'
     : view.phase === 'setup' ? 'Waiting for the host'
     : powerStage?.kind === 'ban' ? 'Power-up draft' : `Waiting for ${sideName(banning)} to ban a power`);
@@ -802,7 +826,7 @@ function attemptMove(r: number, c: number) {
     return;
   }
   const move: MoveInput = { from: selected, to: [r, c] };
-  // A fogged double advance can stop one square short. Let the server resolve that case first.
+  // A fogged double advance can stop one square short. Let the match resolve that case first.
   if (completesPromotion(board, selected, move.to) && (!remote.fogOfWar || selected[1] !== c || Math.abs(selected[0] - r) === 1)) {
     choosePromotion(move);
   } else submitMove(move);
@@ -828,7 +852,7 @@ function choosePromotion(move: MoveInput) {
 
 function submitMove(move: MoveInput) {
   void sendAction({ type: 'move', ...move }, error => {
-    if (error instanceof RequestError && error.status === 422 && !move.promotion) choosePromotion(move);
+    if ((error instanceof PromotionRequired || error instanceof RequestError && error.status === 422) && !move.promotion) choosePromotion(move);
     else showError(error);
   });
 }
@@ -1169,6 +1193,10 @@ function clearRoomIssue() {
 }
 
 function showError(error: unknown) {
+  if (practice) {
+    setText(connectionStatus, practiceError(error));
+    return;
+  }
   if (!(error instanceof RequestError)) console.error('Could not update the game.', error);
   const failure = error instanceof RequestError ? error : new RequestError('view', 0);
   const { operation, status, detail } = failure;
@@ -1197,14 +1225,17 @@ powerDialog.addEventListener('close', () => {
 });
 
 async function sendAction(action: MatchAction, onError = showError) {
-  if (sending || !roomId) return;
+  if (sending || (!roomId && !practice)) return;
   sending = true;
   const generation = ++requestGeneration;
   const id = roomId, token = secret;
   const before = remote && { size: board.length, side: remote.side, moveCount: remote.moves.length };
   const current = () => generation === requestGeneration && roomId === id && secret === token;
   try {
-    const result = await request<ActionResult>(`/api/rooms/${id}/action`, 'POST', action);
+    const difficulty = practice && action.type === 'setup'
+      ? difficulties.find(level => difficultyOptions.some(option => option.checked && option.value === level)) : undefined;
+    const result = practice ? await practice.act(practice.side, action, difficulty)
+      : await request<ActionResult>(`/api/rooms/${id}/action`, 'POST', action);
     if (!current()) return;
     if (action.type === 'move') {
       clearInteraction();
@@ -1214,7 +1245,10 @@ async function sendAction(action: MatchAction, onError = showError) {
         if (message) landingNotice = { message, moveCount: before.moveCount + 1 };
       }
     }
-    await refresh(true);
+    if (practice) {
+      if (action.type === 'setup') history.replaceState(null, '', '/?practice=resume');
+      showPractice(practice);
+    } else await refresh(true);
     if (current()) updateMoveFeedback();
   } catch (error) {
     if (current()) onError(error);
@@ -1311,76 +1345,80 @@ async function refresh(force = false) {
   const generation = requestGeneration;
   try {
     const next = await request<PlayerView>(`/api/rooms/${roomId}`);
-    const previousMoveCount = remote?.moves.length ?? 0;
-    const previousPowerCount = remote?.powerUses.length ?? 0;
-    if (generation !== requestGeneration || next.moves.length < previousMoveCount || next.powerUses.length < previousPowerCount) return;
-    const changed = !remote || JSON.stringify(next) !== JSON.stringify(remote);
-    const feedback = matchFeedback(remote, next);
-    const square = feedback.impact?.square;
-    const victim = square && remote?.board[square[0]]?.[square[1]];
-    if (next.moves.length !== previousMoveCount || next.powerUses.length !== previousPowerCount) {
-      renderMoveLog(next, previousMoveCount, previousPowerCount);
-    }
-    remote = next;
-    if (next.phase === 'over') stopPolling();
-    setText(connectionStatus, '');
-    if (roomIssue?.operation === 'view' || roomIssue?.operation === 'join' || (force && roomIssue?.operation === 'action')) clearRoomIssue();
-    const wasPregame = !pregame.hidden;
-    const isPregame = !next.joined || next.phase === 'setup' || next.phase === 'ban';
-    pregame.hidden = !isPregame;
-    game.hidden = isPregame;
-    if (!changed) return;
-    board = next.board;
-    turn = next.turn;
-    gameOver = next.phase === 'over';
-    moveNotice = next.notice;
-    lastMove = next.lastMove;
-    banned = next.banned;
-    draft = next.draft;
-    offered = next.offered;
-    interval = next.interval;
-    const previousPowerStage = powerStage;
-    const resumeFocused = document.activeElement === powerResumeButton;
-    const enteringPowerStage = syncPowerPhase(next);
-    if (gameOver || next.turn !== next.side || next.moves.length !== previousMoveCount) {
-      if (promotionDialog.open) promotionDialog.close();
-    }
-    if (isPregame) {
-      if (enteringPowerStage && powerStage?.kind === 'setup') {
-        for (const option of intervalOptions) option.checked = Number(option.value) === next.interval;
-        for (const option of fogOptions) option.checked = (option.value === 'on') === next.fogOfWar;
-      }
-      renderPregame(next);
-      if (enteringPowerStage && powerStage?.kind === 'ban') openPowerChoice();
-      else if ((!wasPregame || previousPowerStage && !powerStage) && document.activeElement === document.body) pregameTitle.focus();
-      return;
-    }
-    render();
-    const landing = pendingLanding;
-    pendingLanding = null;
-    const duration = landing && !dialog.open && !powerDialog.open && canAnimateLanding(landing.move, landing.before, next)
-      ? animateMove(landing.move.from, landing.move.to, square, victim?.side !== next.side ? victim : null) : 0;
-    if (feedback.impact) animateCapture(feedback.impact, duration);
-    if (feedback.move) gameSound.play(feedback.move, (feedback.move === 'capture' ? duration : 0) / 1000);
-    if (feedback.outcome) gameSound.play(feedback.outcome, feedback.move ? (duration + 170) / 1000 : 0);
-    if (enteringPowerStage) openPowerChoice();
-    else if (phase === 'target') highlightPowerArea(document.activeElement);
-    else if (previousPowerStage && !powerStage && (previousPowerStage.mode !== 'review' || resumeFocused) && !gameOver && !dialog.open) {
-      const firstMove = Object.keys(next.options)[0];
-      const [r, c] = firstMove ? firstMove.split(',').map(Number)
-        : next.side === 'white' ? [board.length - 1, 0] : [0, board.length - 1];
-      focusSquare(r, c);
-    } else if (wasPregame && document.activeElement === document.body) statusHeading.focus();
-    if (next.phase === 'over' && concedeDialog.open) concedeDialog.close();
-    const mustRespond = next.phase !== 'over' && next.drawOffer != null && next.drawOffer !== next.side;
-    if (mustRespond && !drawDialog.open) {
-      setText(element('#draw-error'), '');
-      drawDialog.showModal();
-    } else if (!mustRespond && drawDialog.open) {
-      drawDialog.close();
-    }
+    if (generation === requestGeneration) applyView(next, force);
   } catch (error) {
     if (generation === requestGeneration) showError(error);
+  }
+}
+
+function applyView(next: PlayerView, force = false) {
+  const previousMoveCount = remote?.moves.length ?? 0;
+  const previousPowerCount = remote?.powerUses.length ?? 0;
+  if (next.moves.length < previousMoveCount || next.powerUses.length < previousPowerCount) return;
+  const changed = !remote || JSON.stringify(next) !== JSON.stringify(remote);
+  const feedback = matchFeedback(remote, next);
+  const square = feedback.impact?.square;
+  const victim = square && remote?.board[square[0]]?.[square[1]];
+  if (next.moves.length !== previousMoveCount || next.powerUses.length !== previousPowerCount) {
+    renderMoveLog(next, previousMoveCount, previousPowerCount);
+  }
+  remote = next;
+  if (next.phase === 'over') stopPolling();
+  setText(connectionStatus, '');
+  if (roomIssue?.operation === 'view' || roomIssue?.operation === 'join' || (force && roomIssue?.operation === 'action')) clearRoomIssue();
+  const wasPregame = !pregame.hidden;
+  const isPregame = !next.joined || next.phase === 'setup' || next.phase === 'ban';
+  pregame.hidden = !isPregame;
+  game.hidden = isPregame;
+  if (!changed) return;
+  board = next.board;
+  turn = next.turn;
+  gameOver = next.phase === 'over';
+  moveNotice = next.notice;
+  lastMove = next.lastMove;
+  banned = next.banned;
+  draft = next.draft;
+  offered = next.offered;
+  interval = next.interval;
+  const previousPowerStage = powerStage;
+  const resumeFocused = document.activeElement === powerResumeButton;
+  const enteringPowerStage = syncPowerPhase(next);
+  if (gameOver || next.turn !== next.side || next.moves.length !== previousMoveCount) {
+    if (promotionDialog.open) promotionDialog.close();
+  }
+  if (isPregame) {
+    if (enteringPowerStage && powerStage?.kind === 'setup') {
+      for (const option of intervalOptions) option.checked = Number(option.value) === next.interval;
+      for (const option of fogOptions) option.checked = (option.value === 'on') === next.fogOfWar;
+    }
+    renderPregame(next);
+    if (enteringPowerStage && powerStage?.kind === 'ban') openPowerChoice();
+    else if ((!wasPregame || previousPowerStage && !powerStage) && document.activeElement === document.body) pregameTitle.focus();
+    return;
+  }
+  render();
+  const landing = pendingLanding;
+  pendingLanding = null;
+  const duration = landing && !dialog.open && !powerDialog.open && canAnimateLanding(landing.move, landing.before, next)
+    ? animateMove(landing.move.from, landing.move.to, square, victim?.side !== next.side ? victim : null) : 0;
+  if (feedback.impact) animateCapture(feedback.impact, duration);
+  if (feedback.move) gameSound.play(feedback.move, (feedback.move === 'capture' ? duration : 0) / 1000);
+  if (feedback.outcome) gameSound.play(feedback.outcome, feedback.move ? (duration + 170) / 1000 : 0);
+  if (enteringPowerStage) openPowerChoice();
+  else if (phase === 'target') highlightPowerArea(document.activeElement);
+  else if (previousPowerStage && !powerStage && (previousPowerStage.mode !== 'review' || resumeFocused) && !gameOver && !dialog.open) {
+    const firstMove = Object.keys(next.options)[0];
+    const [r, c] = firstMove ? firstMove.split(',').map(Number)
+      : next.side === 'white' ? [board.length - 1, 0] : [0, board.length - 1];
+    focusSquare(r, c);
+  } else if (wasPregame && document.activeElement === document.body) statusHeading.focus();
+  if (next.phase === 'over' && concedeDialog.open) concedeDialog.close();
+  const mustRespond = next.phase !== 'over' && next.drawOffer != null && next.drawOffer !== next.side;
+  if (mustRespond && !drawDialog.open) {
+    setText(element('#draw-error'), '');
+    drawDialog.showModal();
+  } else if (!mustRespond && drawDialog.open) {
+    drawDialog.close();
   }
 }
 
@@ -1389,12 +1427,108 @@ function stopPolling() {
   polling = undefined;
 }
 
+function practiceError(error: unknown) {
+  console.error('Could not update practice.', error);
+  if (error instanceof DOMException) return 'Could not save practice. Check browser storage and try again.';
+  return error instanceof Error ? error.message : 'Could not update practice. Try again.';
+}
+
+function stopComputer() {
+  computerWorker?.terminate();
+  computerWorker = null;
+}
+
+function practiceIssue(message: string, retry: boolean) {
+  stopComputer();
+  if (!retry) {
+    clearInteraction();
+    if (concedeDialog.open) concedeDialog.close();
+    game.hidden = pregame.hidden = true;
+  }
+  recoveryPanel.hidden = false;
+  setText(element('#recovery-message'), message);
+  retryButton.hidden = !retry;
+  setText(retryButton, 'Try again');
+  element<HTMLElement>('#recovery-lobby').hidden = false;
+}
+
+function showPractice(session: Practice) {
+  stopComputer();
+  clearRoomIssue();
+  applyView(session.view());
+  const decision = session.decision();
+  if (!decision) return;
+  const failed = (error: unknown) => {
+    console.error('Computer turn failed.', error);
+    practiceIssue('The computer could not finish its turn. Your game is saved.', true);
+  };
+  try {
+    const worker = new Worker(new URL('./computer.worker.ts', import.meta.url), { type: 'module' });
+    computerWorker = worker;
+    worker.onerror = worker.onmessageerror = (error: Event) => { if (worker === computerWorker) failed(error); };
+    worker.onmessage = async ({ data }: MessageEvent<MatchAction>) => {
+      if (worker !== computerWorker) return;
+      try {
+        await session.act(decision.view.side, data);
+        if (worker === computerWorker) showPractice(session);
+      } catch (error) {
+        if (worker === computerWorker) practiceIssue(practiceError(error), true);
+      }
+    };
+    worker.postMessage(decision);
+  } catch (error) {
+    failed(error);
+  }
+}
+
+function showResume() {
+  const link = element<HTMLAnchorElement>('#resume-practice');
+  link.hidden = true;
+  setText(element('#practice-notice'), '');
+  try {
+    const saved = Practice.resume(localStorage);
+    if (!saved) return;
+    setText(link, `Resume practice · ${saved.difficulty} · ${sideName(saved.side)}`);
+    link.hidden = false;
+  } catch (error) {
+    console.error('Could not read practice save.', error);
+    setText(element('#practice-notice'), 'Could not read saved practice. Check browser storage or start a new game.');
+  }
+}
+
+window.addEventListener('pagehide', stopComputer);
+window.addEventListener('pageshow', event => {
+  if (!event.persisted) return;
+  if (practice) location.reload();
+  else if (!roomId && !onProfilePage) showResume();
+});
+window.addEventListener('storage', event => {
+  if (event.key !== practiceKey && event.key !== null) return;
+  if (practice && !gameOver) practiceIssue('Practice changed in another tab. Return to the lobby to resume the latest game.', false);
+  else if (!roomId && !onProfilePage) showResume();
+});
+
 async function start() {
   if (starting) return;
+  if (practiceRoute === 'new' || practiceRoute === 'resume') {
+    try {
+      practice = practiceRoute === 'new' ? Practice.create(localStorage) : Practice.resume(localStorage);
+      if (!practice) return practiceIssue('No unfinished practice game in this browser.', false);
+      game.setAttribute('aria-label', 'Chess practice against the computer');
+      showPractice(practice);
+    } catch (error) {
+      console.error('Could not open practice.', error);
+      practiceIssue('Cannot open practice. Check browser storage or start a new game from the lobby.', false);
+    }
+    return;
+  }
   if (roomId === null) {
     lobby.hidden = onProfilePage;
     game.hidden = true;
-    if (!onProfilePage) renderShowcase(lobby);
+    if (!onProfilePage) {
+      showResume();
+      renderShowcase(lobby);
+    }
     return;
   }
   starting = true;
@@ -1439,12 +1573,13 @@ async function createGame() {
     showError(error);
   } finally {
     createButton.disabled = false;
-    setText(createButton, 'Create a game');
+    setText(createButton, 'Invite a friend');
   }
 }
 
 createButton.addEventListener('click', () => { void createGame(); });
 retryButton.addEventListener('click', async () => {
+  if (practice) return showPractice(practice);
   const retry = roomIssue?.retry;
   if (!retry || retryButton.disabled || sending) return;
   retryButton.disabled = true;
@@ -1507,8 +1642,8 @@ element('#concede').addEventListener('click', () => {
 });
 element('#confirm-concede').addEventListener('click', () => {
   setText(element('#concede-error'), '');
-  void sendAction({ type: 'concede' }, () => {
-    setText(element('#concede-error'), 'Could not confirm the concession. Try again.');
+  void sendAction({ type: 'concede' }, error => {
+    setText(element('#concede-error'), practice ? practiceError(error) : 'Could not confirm the concession. Try again.');
   });
 });
 clearInteraction();

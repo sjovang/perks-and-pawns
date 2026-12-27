@@ -101,7 +101,7 @@ function isSafeAfterPlacement(board: Board, side: Side, square: Square, piece: P
   return (inCheck(board, side) || !inCheck(copy, side)) && hasLegalMove(copy, side);
 }
 
-function attackedSquares(board: Board, row: number, col: number): Square[] {
+export function attackedSquares(board: Board, row: number, col: number): Square[] {
   const piece = board[row][col]!;
   if (piece.type === 'pawn') return pawnAttackSquares(board, row, col, piece);
   if (piece.type === 'bishop' && piece.ability === 'bishop-bank') return bishopBankSquares(board, row, col);

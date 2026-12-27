@@ -8,11 +8,11 @@ web
 
 ## Users
 
-Two players play from separate browsers using a private invite link. The primary situation is a casual or enthusiast chess match disrupted by roguelike mechanics.
+Players invite a friend in a separate browser or practice against the computer. The primary situation is a casual or enthusiast chess match disrupted by roguelike mechanics.
 
 ## Product Purpose
 
-Perks & Pawns is a browser-based chess variant that adds fog of war and roguelike disruptions to familiar chess play. It gives players an online two-player skirmish with uncertainty and changing conditions.
+Perks & Pawns is a browser-based chess variant that adds fog of war and roguelike disruptions to familiar chess play against a friend or the computer.
 
 ## Positioning
 
@@ -20,11 +20,12 @@ Roguelike elements disrupt the chess game every N moves, combining familiar piec
 
 ## Operating Context
 
-Players connect to the same server in separate browsers. The interface presents a board that starts at 8 x 8 and can grow by a one-square border each time the expansion power is used, player turns, fog visibility, new-game controls, and power-play choices.
+Invite games connect two browsers to the same server. Practice runs in one browser. The interface presents a board that starts at 8 x 8 and can grow by a one-square border each time the expansion power is used, player turns, fog visibility, new-game controls, and power-play choices.
 
 ## Capabilities and Constraints
 
-- Private two-player games with Standard or Chess960 starts, promotion choices, checkmate, stalemate, draw agreements and automatic draws.
+- Private invite games and computer practice with Standard or Chess960 starts, promotion choices, checkmate, stalemate, draw agreements and automatic draws.
+- Practice offers Easy, Medium or Hard at setup, saves one unfinished match in the browser and never affects profiles or ratings.
 - Fog of war limits each player's visibility around their own pieces.
 - Players ban two power-ups before a game and choose between two playable powers at a configurable move interval. Both players are notified when the shared pool resets.
 - The first visual direction is retro pixel art, but the project is early and the interface is open to substantial redesign.

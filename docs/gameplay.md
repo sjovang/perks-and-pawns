@@ -6,6 +6,25 @@
 
 ## Match setup
 
+Choose **Invite a friend** for a private game or **Play computer** for practice.
+Both modes assign colors at random and use the same settings, bans and board rules.
+
+### Computer practice
+
+Choose a difficulty before starting. It stays fixed for the match.
+
+| Difficulty | How the computer plays |
+| --- | --- |
+| Easy | Often picks a random move and can miss captures. |
+| Medium (default) | Weighs immediate gains, threats and piece development. |
+| Hard | Also looks ahead at possible replies, such as a recapture. |
+
+The computer uses only its own player view, including fog markers, highlighted moves and its own perk reveals. Even on Hard, it cannot see through fog. White bans and moves first, so the computer may go first. It responds to draw offers but does not initiate them.
+
+**Resume practice** in the lobby reopens the one unfinished game saved in this browser, even during a ban or computer turn. Starting another practice match asks before replacing it. Finishing the game or clearing site data removes the save. Practice is independent of sign-in and never affects your profile, record or Elo. The full position is stored locally, so anyone with access to the browser can resume the game or inspect its save.
+
+### Private invite
+
 ```mermaid
 flowchart TD
     A[Host creates game] --> B[Host saves settings]
@@ -35,7 +54,7 @@ Return to the lobby to start a game with a new setup and draft.
 | Keyboard | Tab into the board, use arrows in the displayed orientation, and press Space or Enter to select or move. Tab leaves the board. Use the same controls to target powers. |
 | Narrow screens | Use the expanded board's precision view for larger squares. File and rank labels follow the board orientation on all four sides. |
 | Audio and motion | Audio starts after the first interaction. Capture effects scale with piece value (1/3/3/5/9); reduced motion uses a brief highlight instead. |
-| Reconnect | Copy the game link from the player area and reopen it in the original browser. Returning to the lobby preserves your seat; clearing browser data loses access to it. |
+| Reconnect | For invite games, copy the game link from the player area and reopen it in the original browser. Returning to the lobby preserves your seat; clearing browser data loses access to it. For practice, choose **Resume practice** in the lobby. |
 
 | Special move | Rule |
 | --- | --- |
@@ -140,6 +159,8 @@ Older games use verified move and power history for draw tracking where availabl
 | Display and history | Your current rating appears under your username on your profile. Ratings also appear beside usernames in the game view. No leaderboards. Each rated game stores a history row per player with time, side, score, opponent rating, expected score, K, and before/after ratings. |
 
 ### Retention
+
+These periods apply to server data, not local practice saves.
 
 | Data | Retention |
 | --- | --- |

@@ -52,8 +52,13 @@
         <div class="lobby-hero">
           <div class="lobby-copy">
             <h1>Chess, in the dark.</h1>
-            <p>Challenge a friend to a private game of chess with fog of war and unpredictable power plays.</p>
-            <button type="button" class="power-confirm" id="create-game">Create a game</button>
+            <p>Challenge a friend or practice against the computer with fog of war and unpredictable power plays.</p>
+            <div class="lobby-actions">
+              <button type="button" class="power-confirm" id="create-game">Invite a friend</button>
+              <a class="text-button room-link" href="/?practice=new">Play computer</a>
+            </div>
+            <a id="resume-practice" href="/?practice=resume" hidden></a>
+            <p id="practice-notice" role="status"></p>
           </div>
           <figure class="showcase" role="img" aria-label="A game in progress, seen by White. Fog of war hides most of Black’s side; only the pieces near White’s army are visible.">
             <div class="board-frame showcase-frame" id="showcase-frame" style="--board-size: 8" aria-hidden="true">
@@ -184,6 +189,17 @@
             <div class="setup-options setup-options-text" role="radiogroup" aria-labelledby="variant-label" aria-describedby="variant-hint">
               <label><input type="radio" name="variant" value="standard" checked><span>Standard</span></label>
               <label><input type="radio" name="variant" value="chess960"><span>Fischer Random</span></label>
+            </div>
+          </div>
+          <div class="setup-row" id="difficulty-row" hidden>
+            <div class="setup-label">
+              <strong id="difficulty-label">Computer difficulty</strong>
+              <span id="difficulty-hint">Fixed for this game</span>
+            </div>
+            <div class="setup-options setup-options-text" role="radiogroup" aria-labelledby="difficulty-label" aria-describedby="difficulty-hint">
+              <label><input type="radio" name="difficulty" value="Easy"><span>Easy</span></label>
+              <label><input type="radio" name="difficulty" value="Medium" checked><span>Medium</span></label>
+              <label><input type="radio" name="difficulty" value="Hard"><span>Hard</span></label>
             </div>
           </div>
           <p id="setup-error" role="status"></p>
@@ -374,7 +390,8 @@
     <div class="field-manual">
       <section>
         <h3>Set up a match</h3>
-        <p>The host shares the private link, sets the perk frequency, and chooses whether to use fog of war. Colors are assigned at random. After both players join, White and then Black each ban one card before the board opens.</p>
+        <p>Invite a friend with a private link or choose Play computer for unrated practice. Set the perk frequency, fog and starting position. Colors are random. White and then Black each ban one card before the board opens.</p>
+        <p>In practice, Easy often plays a random move, Medium weighs immediate gains, and Hard considers your replies. All three follow the same fog rules. Resume one unfinished game in this browser from the lobby.</p>
       </section>
       <section>
         <h3>Move a piece</h3>
