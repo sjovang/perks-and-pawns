@@ -13,6 +13,8 @@ npm install
 npm run dev
 ```
 
+The dev server uses port 3000 if available, otherwise it picks a free port. Open the URL printed at startup. To require a specific port, use `PORT=3001 npm run dev`; the server will report an error if that port is taken. Vite hot reload uses the same port.
+
 With no database configured, `npm run dev` starts or reuses a PostgreSQL 16 container named `pawns-and-perks-dev-pg` on `127.0.0.1:55432`. The container stays running when the app stops, so games survive restarts. Stop it when you're done with `container stop pawns-and-perks-dev-pg`.
 
 To use your own PostgreSQL 16+ server instead (including on platforms without Apple's CLI), set `DATABASE_URL` or the standard `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` and `PGDATABASE` variables before running `npm run dev`. For a local server without TLS, also set `DATABASE_SSL=disable`. Use a development database: `npm run dev` applies migrations at startup.
@@ -33,7 +35,7 @@ Once you have a username, select it in the top bar to open your profile page at 
 
 The server asks Discord only for the `openid` scope and keeps Discord's opaque user ID, which recognizes you when you return, your username, your rating and links to the games you play signed in. It never requests or stores your name, email, avatar or Discord handle, and it discards Discord's access token. Sessions use a random token in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` over HTTPS); only its SHA-256 digest is stored, and it expires after 30 days. Accounts that never choose a username are removed after 24 hours by `npm run cleanup`. Deleting your account removes your username, Discord ID link, sessions, rating and rating history.
 
-To try sign-in locally, create an application in the [Discord Developer Portal](https://discord.com/developers/applications), add `http://localhost:3000/api/auth/discord/callback` under **OAuth2 > Redirects**, and start the server with `DISCORD_CLIENT_ID` and `DISCORD_CLIENT_SECRET` set. The server prints the redirect URI to register. Without both variables the sign-in controls are hidden. Open the app at the address in `PUBLIC_URL` (default `http://localhost:<PORT>` in development), because the session cookie and the redirect are tied to it.
+To try sign-in locally, create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and start the server with `DISCORD_CLIENT_ID` and `DISCORD_CLIENT_SECRET` set. Use a fixed `PORT` so the redirect URI stays stable, and add the printed URI under **OAuth2 > Redirects**. Without both variables the sign-in controls are hidden. Open the app at the address in `PUBLIC_URL` (defaults to the actual localhost listening port in development), because the session cookie and the redirect are tied to it.
 
 ### Ratings
 
@@ -52,11 +54,11 @@ Set `FEEDBACK_ADMIN_PASSWORD` to a strong, unique password to enable `/feedback`
 
 Click a movable piece and then a highlighted destination, or drag the piece there using a mouse or touch. You can select a different piece before making a move; invalid attempts or cancelled drops do not end your turn. Both input methods use the same move and fog rules. A piece with no legal moves cannot be selected, including a king with no safe destinations or a piece that cannot resolve check.
 
-With a keyboard, press Tab to enter the board, use the arrow keys to navigate in your view's orientation, and press Space or Enter to select a piece or move it to a highlighted square. Press Tab again to leave the board. The visible file and rank labels follow the board's orientation. On a narrow screen, the expanded board has an optional precision view with larger squares.
+With a keyboard, press Tab to enter the board, use the arrow keys to navigate in your view's orientation, and press Space or Enter to select a piece or move it to a highlighted square. Press Tab again to leave the board. File and rank labels appear on all four sides and follow the board's orientation. On a narrow screen, the expanded board has an optional precision view with larger squares.
 
 Fog of war is on by default and shows each player only squares near their own pieces, unless a power reveals more. The host can turn it off in **Game setup** to give both players full board visibility and remove the fog threat markers. Check warnings still appear.
 
-The **Log** below the board shows completed moves and activated power-ups, newest first. Both players see the power-up name, but its target and any private results aren't shown in the log. You can see both squares for your own moves. For an opponent's move, a square is shown only if you could see the piece on it when it left or arrived. The log identifies promotions when the destination was visible and castling when both endpoints were visible. Opponent moves recorded before the log was added stay hidden.
+The **Game log** below the board shows one numbered row per move, newest first, with White and Black side by side. Power-ups appear in the activating player's column before their move. Hover, focus, or tap a power-up entry to see its card; its target and any private results aren't shown. Moves show the piece type when at least one square is visible to you and the piece was recorded or can be verified by replaying the saved game. For an opponent's move, a square is shown only if you could see the piece on it when it left or arrived. Captures name the piece taken without revealing a hidden attacker. The log identifies promotions when the destination was visible and castling when both endpoints were visible. Opponent moves recorded before the log was added stay hidden.
 
 A piece threatened by an opponent hidden in the fog is marked with a red dashed border and an `!` badge. Warnings update for each player, respect intervening pieces, and do not reveal the attacker's position or type.
 
@@ -68,11 +70,11 @@ Move dots show possible attempts based only on visible information; hidden piece
 
 Capture shockwaves and sparks scale with the piece taken: pawn (1), knight or bishop (3), rook (5), and queen (9). Reduced-motion settings replace the burst with a brief square highlight.
 
-**Game sound** toggles short cues for moves, captures, and match results. The setting is saved in the current browser. Sound starts only after interacting with the page.
+The game plays short cues for moves, captures, and match results. Sound starts only after interacting with the page.
 
 **Offer draw** unlocks on your turn after choosing your third power-up: your move 19, 25 or 31 for intervals of 6, 8 or 10. Offer before moving. Your opponent must accept or decline before playing. Declining clears the offer and play continues. **Concede** ends the game in your opponent's favor unless they cannot possibly checkmate, in which case it is a draw. If an opponent disconnects, copy the game link from the player area and ask them to reopen it in the browser they joined from.
 
-**Claim draw** is separate. You do not need agreement or three power-ups. Claim a third occurrence of a position, or 50 moves each without a pawn move or capture. Claim the current position (use **Review board** if a power is due) or choose **Declare a move** after any required power and select the legal move that would qualify. The declared move is not played. A failed claim leaves your turn intact. The fifth occurrence or 75 moves each ends the game automatically. Checkmate on the final move takes precedence.
+The game automatically draws on the third occurrence of the same position, or after 50 moves each without a pawn move or capture. Neither requires an offer or a minimum number of power-ups. Checkmate on the final move takes precedence.
 
 Repetition counts the starting position and one position after each completed move. It compares the board, side to move, castling rights, legal en passant, movement and protection effects, Decoys and relevant captured-pawn reserves. It ignores private visibility and future card draws. Super Sub, Field Promotion and deliberate Decoy captures also reset the quiet-move count; passive expiry and expansion do not. Older games use verified move and power history when available. If it cannot be reconstructed, both players see where tracking starts.
 

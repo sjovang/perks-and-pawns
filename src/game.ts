@@ -67,6 +67,21 @@ export function isChess960BackRank(rank: readonly PieceType[]): boolean {
     (bishopA + bishopB) % 2 === 1 && rookA < king && king < rookB;
 }
 
+export function chess960BackRanks(): Iterable<PieceType[]> {
+  function* visit(rank: PieceType[], remaining: readonly PieceType[]): Generator<PieceType[]> {
+    if (!remaining.length) {
+      if (isChess960BackRank(rank)) yield rank;
+      return;
+    }
+    for (const piece of new Set(remaining)) {
+      const next = [...remaining];
+      next.splice(next.indexOf(piece), 1);
+      yield* visit([...rank, piece], next);
+    }
+  }
+  return visit([], STANDARD_BACK_RANK);
+}
+
 /** Both sides mirror the same back rank, as Chess960 requires. */
 export function initialBoard(backRank: readonly PieceType[] = STANDARD_BACK_RANK): Board {
   const board: Board = Array.from({ length: INITIAL_BOARD_SIZE }, () => Array(INITIAL_BOARD_SIZE).fill(null));

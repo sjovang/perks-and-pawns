@@ -9,10 +9,9 @@ export type DrawHistory = {
   resetPending?: boolean;
   trackingFrom?: number;
 };
-export type ClaimReason = 'threefold' | 'fifty-move';
 export type Result = {
   winner: Side | null;
-  reason: ClaimReason | 'checkmate' | 'stalemate' | 'dead-position' | 'fivefold' | 'seventy-five-move' |
+  reason: 'threefold' | 'fifty-move' | 'checkmate' | 'stalemate' | 'dead-position' | 'fivefold' | 'seventy-five-move' |
     'no-mating-potential' | 'concession' | 'resignation' | 'agreement';
 };
 
@@ -71,17 +70,6 @@ export function playMove(position: Position, history: DrawHistory, input: MoveIn
   return { move, destination };
 }
 
-export function claimDraw(position: Position, history: DrawHistory, intended?: MoveInput, fog?: ReadonlySet<string>): ClaimReason {
-  if (intended) {
-    const copy = structuredClone(history);
-    playMove({ ...position, board: structuredClone(position.board), captured: [...position.captured] }, copy, intended, fog);
-    history = copy;
-  }
-  if (history.halfmoves >= 100 && !history.resetPending) return 'fifty-move';
-  if (history.positions[history.last] >= 3 && (intended || history.last === positionKey(position))) return 'threefold';
-  throw new Error('No draw claim is available.');
-}
-
 // Only rule out mate when even cooperation and future unbanned powers cannot help.
 function couldMate({ board, captured, banned }: Position, side: Side): boolean {
   const material = board.flatMap((rank, r) => rank.flatMap((piece, c) =>
@@ -106,8 +94,8 @@ export function adjudicate(position: Position, history: DrawHistory): Result | n
     return inCheck(board, turn) ? { winner: other(turn), reason: 'checkmate' } : { winner: null, reason: 'stalemate' };
   }
   if (!couldMate(position, 'white') && !couldMate(position, 'black')) return { winner: null, reason: 'dead-position' };
-  if (history.positions[history.last] >= 5) return { winner: null, reason: 'fivefold' };
-  if (history.halfmoves >= 150) return { winner: null, reason: 'seventy-five-move' };
+  if (history.positions[history.last] >= 3) return { winner: null, reason: 'threefold' };
+  if (history.halfmoves >= 100) return { winner: null, reason: 'fifty-move' };
   return null;
 }
 

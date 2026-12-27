@@ -1,6 +1,6 @@
 import { initialBoard, other, type Board, type MoveInput, type Piece, type Promotion, type Side, type Square } from './game';
 import { applyPower, isPowerDue, powerOfferPool, powers, sample, type CapturedPawn, type PowerId, type PowerState } from './powerups';
-import { adjudicate, canOfferDraw, claimDraw, playMove, recordPower, resignation, startHistory, type DrawHistory, type Result } from './rules';
+import { adjudicate, canOfferDraw, playMove, recordPower, resignation, startHistory, type DrawHistory, type Result } from './rules';
 
 type Position = {
   board: Board;
@@ -39,7 +39,6 @@ export type MatchAction =
   | { type: 'ban'; power: PowerId }
   | { type: 'power'; power: PowerId; target?: string }
   | ({ type: 'move' } & MoveInput)
-  | { type: 'claim-draw'; move?: MoveInput }
   | { type: 'offer-draw' }
   | { type: 'respond-draw'; accept: boolean }
   | { type: 'resign' };
@@ -104,12 +103,6 @@ export function applyMatchAction(current: Match, side: Side, action: MatchAction
     }
     match.drawOffer = side;
     match.events.push({ type: 'draw-offer', side, at });
-    return match;
-  }
-  if (action.type === 'claim-draw') {
-    if (match.phase === 'ban' || (action.move && match.phase !== 'playing')) throw new Error('Cannot claim a draw now.');
-    const reason = claimDraw(match, match.history, action.move, new Set(match.reveal));
-    finish(match, { winner: null, reason }, at);
     return match;
   }
   if (action.type === 'ban') {

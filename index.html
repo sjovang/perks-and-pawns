@@ -155,16 +155,9 @@
           </div>
           <a class="power-confirm room-link" id="result-return" href="/" hidden>Back to lobby</a>
         </div>
-        <div class="room-tools">
-          <p id="next-perk" class="perk-timing" hidden></p>
-          <button type="button" class="text-button sound-toggle" id="game-sound" aria-pressed="true">Game sound</button>
-        </div>
+        <p id="next-perk" class="perk-timing" hidden></p>
         <p class="rule-notice" id="pool-notice" role="status"></p>
         <p class="rule-notice" id="tracking-notice" role="status"></p>
-        <div id="declare-move" class="power-resume" hidden>
-          <p role="status">Select the move you’re claiming with. It won’t be played.</p>
-          <button type="button" class="text-button" id="cancel-claim">Cancel claim</button>
-        </div>
         <div class="players" role="group" aria-label="Players">
           <div class="player" role="group" aria-labelledby="white-seat">
             <div class="player-avatar light-avatar" aria-hidden="true">
@@ -216,10 +209,12 @@
           </div>
           <div class="board-viewport" id="board-viewport">
             <div class="board-frame" id="board-frame">
-              <div class="board-ranks" id="board-ranks" aria-hidden="true"></div>
+              <div class="board-files board-files-top" aria-hidden="true"></div>
+              <div class="board-ranks board-ranks-left" aria-hidden="true"></div>
               <div id="board" class="board" role="grid" aria-label="Chess board" aria-description="Use the arrow keys to explore, and Space or Enter to select and move. You can also click a piece and destination or drag a piece."></div>
               <div class="board-move-layer" id="board-move-layer" aria-hidden="true"></div>
-              <div class="board-files" id="board-files" aria-hidden="true"></div>
+              <div class="board-ranks board-ranks-right" aria-hidden="true"></div>
+              <div class="board-files board-files-bottom" aria-hidden="true"></div>
             </div>
           </div>
           <p class="board-move-feedback" id="board-move-feedback" role="status"></p>
@@ -240,7 +235,6 @@
             </button>
             <span role="tooltip" id="offer-tip"></span>
           </span>
-          <button type="button" class="text-button" id="claim-draw">Claim draw</button>
           <button type="button" class="text-button" id="concede">
             <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M2 1h7v2h5v7H8V8H4v7H2zm2 2v3h6v2h2V5H7V3z"/></svg>
             Concede
@@ -249,26 +243,14 @@
         </div>
 
         <section class="move-log" aria-labelledby="move-log-title">
-          <h2 id="move-log-title">Log</h2>
+          <h2 id="move-log-title">Game log</h2>
           <p id="move-log-empty">No moves or power-ups yet.</p>
-          <div class="move-log-scroll" id="move-log-scroll" role="region" aria-labelledby="move-log-title" tabindex="0" hidden>
-            <table>
-              <thead><tr><th scope="col">#</th><th scope="col">Player</th><th scope="col">Action</th></tr></thead>
-              <tbody id="move-log-entries"></tbody>
-            </table>
-          </div>
+          <table id="move-log-table" aria-labelledby="move-log-title" hidden>
+            <thead><tr><th scope="col">#</th><th scope="col">White</th><th scope="col">Black</th></tr></thead>
+            <tbody id="move-log-entries"></tbody>
+          </table>
         </section>
 
-        <details class="game-details">
-          <summary>Game details</summary>
-          <div class="details-content">
-            <a class="text-button room-link" href="/">Back to lobby</a>
-            <div class="power-section">
-              <h2>Power plays</h2>
-              <p id="power-summary"></p>
-            </div>
-          </div>
-        </details>
       </section>
     </main>
   </div>
@@ -277,17 +259,6 @@
     <p id="promotion-detail"></p>
     <div class="promotion-choices" id="promotion-choices"></div>
     <form method="dialog" class="power-actions"><button class="text-button">Cancel</button></form>
-  </dialog>
-  <dialog id="claim-dialog" class="info-dialog" aria-labelledby="claim-title" aria-describedby="claim-description">
-    <h2 id="claim-title">Claim a draw</h2>
-    <p id="claim-description">Claim a third occurrence of the same position or 50 moves by each player without a pawn move or capture. Your opponent doesn’t need to agree.</p>
-    <p id="claim-instructions"></p>
-    <p id="claim-error" class="invite-feedback" role="alert"></p>
-    <div class="power-actions">
-      <button type="button" class="power-confirm" id="claim-current">Claim now</button>
-      <button type="button" class="text-button" id="claim-move">Declare a move</button>
-      <form method="dialog"><button class="text-button" autofocus>Cancel</button></form>
-    </div>
   </dialog>
   <dialog id="draw-dialog" class="info-dialog" aria-labelledby="draw-title" aria-describedby="draw-description">
     <h2 id="draw-title">Draw offered</h2>
@@ -372,8 +343,8 @@
       </section>
       <section>
         <h3>Draws</h3>
-        <p>After your third perk, you can offer a draw on your turn. Your opponent must accept or decline. You can claim a draw earlier for threefold repetition or the 50-move rule, including by declaring a move without playing it. Review the board to claim before choosing a perk.</p>
-        <p>Five repetitions or 75 moves each without a pawn move or capture end the game automatically, unless the last move checkmates. Capturing a Decoy, Super Sub and Field Promotion reset the count. Stalemate and positions where neither side could ever mate are draws.</p>
+        <p>After your third perk, you can offer a draw on your turn. Your opponent must accept or decline. The game draws automatically when the same position occurs three times, or after 50 moves per player without a pawn move or capture. Checkmate takes precedence.</p>
+        <p>Capturing a Decoy, Super Sub and Field Promotion reset the move count. Stalemate and positions where neither side could ever mate are draws.</p>
       </section>
       <section>
         <h3>Ratings</h3>

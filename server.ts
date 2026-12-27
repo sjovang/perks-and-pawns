@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { createServer, type RequestListener } from 'node:http';
 import { createPool, migrate } from './server/db';
 import { createHandler } from './server/app';
 import { AccountStore } from './server/accounts';
@@ -6,8 +6,46 @@ import { loadAuthConfig } from './server/oidc';
 import { GameStore } from './server/store';
 import { localDevDatabase, startLocalDevDatabase, usesLocalDevDatabase, waitForLocalDevDatabase } from './server/dev-db';
 
-const port = Number(process.env.PORT || 3000);
+const requestedPort = Number(process.env.PORT || 3000);
 const dev = process.argv.includes('--dev');
+let onRequest: RequestListener = (_req, res) => {
+  res.writeHead(503).end('Server is starting.');
+};
+const server = createServer((req, res) => onRequest(req, res));
+server.keepAliveTimeout = 65000;
+
+function listen(port: number) {
+  return new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => {
+      server.off('listening', onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.listen(port);
+    server.once('error', onError);
+    server.once('listening', onListening);
+  });
+}
+
+try {
+  try {
+    await listen(requestedPort);
+  } catch (error) {
+    if (!dev || process.env.PORT || (error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+    console.log(`Port ${requestedPort} is in use; selecting a free port.`);
+    await listen(0);
+  }
+} catch (error) {
+  console.error(`Could not start the HTTP server: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
+const address = server.address();
+if (!address || typeof address === 'string') throw new Error('Expected a TCP listening address.');
+const { port } = address;
+
 let auth: ReturnType<typeof loadAuthConfig>;
 try {
   auth = loadAuthConfig(process.env, { port, dev });
@@ -46,13 +84,15 @@ if (dev || process.env.MIGRATE_ON_START === 'true') {
 }
 
 const handler = createHandler(store, { accounts: new AccountStore(pool), auth, isShuttingDown: () => shuttingDown });
-const vite = dev ? await (await import('vite')).createServer({ server: { middlewareMode: true }, appType: 'spa' }) : null;
-const server = createServer((req, res) => {
+const vite = dev ? await (await import('vite')).createServer({
+  server: { middlewareMode: true, hmr: { server } },
+  appType: 'spa',
+}) : null;
+onRequest = (req, res) => {
   if (vite && !req.url?.startsWith('/api/') && !/^\/feedback(?:\/|\?|$)/.test(req.url || '') && !['/healthz', '/readyz'].includes(req.url || '')) vite.middlewares(req, res, () => void handler(req, res));
   else void handler(req, res);
-});
-server.keepAliveTimeout = 65000;
-server.listen(port, () => console.log(`Perks & Pawns listening on http://localhost:${port}`));
+};
+console.log(`Perks & Pawns listening on http://localhost:${port}`);
 
 async function shutdown(signal: string) {
   if (shuttingDown) return;
@@ -60,10 +100,9 @@ async function shutdown(signal: string) {
   console.log(`${signal} received; draining connections.`);
   const force = setTimeout(() => process.exit(1), 15000);
   force.unref();
-  server.close();
+  const closed = new Promise<void>(resolve => server.close(() => resolve()));
   server.closeIdleConnections();
-  await new Promise<void>(resolve => server.on('close', resolve));
-  await vite?.close();
+  await Promise.all([closed, vite?.close()]);
   await pool.end();
   process.exit(0);
 }
