@@ -53,10 +53,7 @@ main { padding: 28px 20px 56px; }
 .reconnect label { font-weight: 700; }
 .reconnect > p { color: var(--muted); font-size: 13px; }
 .reconnect .invite-controls { margin-top: 6px; }
-.match-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
-.match-actions[hidden] { display: none; }
-.match-actions p { color: var(--muted); font-size: 13px; }
-.match-actions button, .reconnect button { border: 1px solid #765e62; }
+.reconnect button { border: 1px solid #765e62; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .room-notices [hidden], .room-status [hidden], .room-tools [hidden], .room-recovery[hidden], .room-recovery [hidden] { display: none; }
 h2, p { margin: 0; }
@@ -156,6 +153,13 @@ h2, p { margin: 0; }
 .check-marker { position: absolute; bottom: 3px; left: 50%; transform: translateX(-50%); padding: 2px 4px; background: #9b3429; color: #fff3da; font: 700 9px var(--mono); z-index: 3; pointer-events: none; }
 .hidden-target-marker { position: absolute; inset: 14%; border: 2px dashed #f4cf89; border-radius: 50%; z-index: 2; pointer-events: none; }
 .hidden-target-marker::after { content: "+"; position: absolute; top: -5px; right: -5px; background: #f4cf89; color: #302830; font: bold 13px var(--mono); padding: 0 3px; }
+
+.match-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; column-gap: 4px; margin-top: 8px; }
+.match-actions[hidden] { display: none; }
+.match-actions button { display: inline-flex; align-items: center; gap: 8px; }
+.match-actions svg { width: 16px; height: 16px; flex: none; }
+.match-actions p { flex: 0 0 100%; min-width: 0; color: var(--muted); font-size: 13px; text-align: end; }
+.match-actions p:not(:empty) { margin-top: 4px; }
 
 .move-log { margin: 16px 0; padding: 14px 16px; background: #302830; }
 .move-log h2 { font-size: 15px; }
