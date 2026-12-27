@@ -1,6 +1,7 @@
 import json
 import sys
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -24,6 +25,17 @@ def config(**kwargs):
     )
 
 
+def args(**kwargs):
+    values = {
+        "subscription": None, "repo": None,
+        "resource_group": "rg-perks-and-pawns-beta",
+        "app_registration_name": "perks-and-pawns-beta-github",
+        "client_id": None, "reviewer": None, "allow_unreviewed": False, "yes": False,
+    }
+    values.update(kwargs)
+    return Namespace(**values)
+
+
 class BootstrapTests(unittest.TestCase):
     @patch.object(bootstrap, "command", return_value="")
     def test_azure_commands_can_succeed_without_output(self, command):
@@ -38,6 +50,84 @@ class BootstrapTests(unittest.TestCase):
             bootstrap.Inputs(subscription=SUBSCRIPTION, repo="owner/repo/extra",
                              resource_group="rg-beta", app_registration_name="app",
                              allow_unreviewed=True)
+
+    @patch.object(bootstrap, "command")
+    @patch.object(bootstrap, "az", return_value={"id": SUBSCRIPTION})
+    def test_defaults_use_active_subscription_and_github_origin(self, az, command):
+        for remote in (
+            "https://github.com/owner/repo.git\n",
+            "git@github.com:owner/repo.git\n",
+            "ssh://git@github.com/owner/repo\n",
+        ):
+            with self.subTest(remote=remote):
+                command.return_value = remote
+                settings = bootstrap.resolve_inputs(args(reviewer="alice"))
+                self.assertEqual(str(settings.subscription), SUBSCRIPTION)
+                self.assertEqual(settings.repo, "owner/repo")
+        az.assert_called_with("account", "show")
+        command.assert_called_with("git", "remote", "get-url", "origin")
+
+    @patch.object(bootstrap, "bootstrap")
+    @patch("builtins.input", return_value="alice")
+    @patch.object(bootstrap.sys.stdin, "isatty", return_value=True)
+    @patch.object(bootstrap, "command", return_value="https://github.com/owner/repo.git")
+    @patch.object(bootstrap, "az", return_value={"id": SUBSCRIPTION})
+    @patch.object(bootstrap.sys, "argv", ["bootstrap_beta.py"])
+    def test_no_arguments_uses_defaults_and_prompts_for_review(self, az, command, isatty,
+                                                              user_input, run_bootstrap):
+        self.assertEqual(bootstrap.main(), 0)
+        settings = run_bootstrap.call_args.args[0]
+        self.assertEqual((str(settings.subscription), settings.repo, settings.reviewer),
+                         (SUBSCRIPTION, "owner/repo", "alice"))
+        self.assertFalse(settings.allow_unreviewed)
+        self.assertFalse(settings.yes)
+
+    @patch.object(bootstrap, "command")
+    @patch.object(bootstrap, "az")
+    def test_explicit_target_overrides_skip_discovery(self, az, command):
+        settings = bootstrap.resolve_inputs(args(
+            subscription=SUBSCRIPTION, repo="other/project", reviewer="alice",
+        ))
+        self.assertEqual(settings.repo, "other/project")
+        az.assert_not_called()
+        command.assert_not_called()
+
+    @patch.object(bootstrap, "command")
+    def test_rejects_non_github_or_unavailable_remote(self, command):
+        for remote in ("https://github.com.example.com/owner/repo.git", "/local/path"):
+            command.return_value = remote
+            with self.subTest(remote=remote), self.assertRaisesRegex(bootstrap.BootstrapError, "--repo"):
+                bootstrap.default_repo()
+        command.side_effect = bootstrap.BootstrapError("missing")
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "--repo"):
+            bootstrap.default_repo()
+
+    @patch.object(bootstrap, "az")
+    def test_missing_active_subscription_has_actionable_error(self, az):
+        for result in ({}, None):
+            az.return_value = result
+            with self.assertRaisesRegex(bootstrap.BootstrapError, "az account set"):
+                bootstrap.default_subscription()
+        az.side_effect = bootstrap.BootstrapError("not logged in")
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "az login"):
+            bootstrap.default_subscription()
+
+    @patch("builtins.input")
+    @patch.object(bootstrap.sys.stdin, "isatty", return_value=True)
+    def test_interactive_review_policy_requires_an_explicit_choice(self, isatty, user_input):
+        target = args(subscription=SUBSCRIPTION, repo="owner/repo")
+        user_input.return_value = "alice"
+        self.assertEqual(bootstrap.resolve_inputs(target).reviewer, "alice")
+        user_input.return_value = "unreviewed"
+        self.assertTrue(bootstrap.resolve_inputs(target).allow_unreviewed)
+        user_input.return_value = ""
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "explicitly"):
+            bootstrap.resolve_inputs(target)
+
+    @patch.object(bootstrap.sys.stdin, "isatty", return_value=False)
+    def test_non_interactive_review_policy_requires_a_flag(self, isatty):
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "--reviewer"):
+            bootstrap.resolve_inputs(args(subscription=SUBSCRIPTION, repo="owner/repo"))
 
     @patch.object(bootstrap, "az")
     def test_federation_creates_both_exact_subjects_and_rejects_drift(self, az):

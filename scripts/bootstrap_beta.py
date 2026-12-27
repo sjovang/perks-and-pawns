@@ -4,6 +4,7 @@
 import argparse
 import getpass
 import json
+import re
 import string
 import subprocess
 import sys
@@ -225,18 +226,66 @@ def bootstrap(config):
     print("Beta prerequisites configured. Provider registration can take several minutes.")
 
 
+def default_subscription():
+    try:
+        account = az("account", "show")
+    except BootstrapError as exc:
+        raise BootstrapError("Could not read the active Azure subscription. Run az login and az account set, or pass --subscription.") from exc
+    if not isinstance(account, dict) or not account.get("id"):
+        raise BootstrapError("Azure CLI did not return an active subscription ID. Run az account set or pass --subscription.")
+    return account["id"]
+
+
+def default_repo():
+    try:
+        remote = command("git", "remote", "get-url", "origin").strip()
+    except BootstrapError as exc:
+        raise BootstrapError("Could not read the origin Git remote. Configure it or pass --repo OWNER/REPO.") from exc
+    match = re.fullmatch(
+        r"(?:git@github\.com:|(?:https|ssh)://(?:git@)?github\.com/)"
+        r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?",
+        remote, re.IGNORECASE,
+    )
+    if not match:
+        raise BootstrapError("The origin remote is not a supported github.com repository URL. Pass --repo OWNER/REPO.")
+    return f"{match.group(1)}/{match.group(2)}"
+
+
+def resolve_inputs(args):
+    values = vars(args).copy()
+    if values["subscription"] is None:
+        values["subscription"] = default_subscription()
+    if values["repo"] is None:
+        values["repo"] = default_repo()
+    if not values["reviewer"] and not values["allow_unreviewed"]:
+        if not sys.stdin.isatty():
+            raise BootstrapError("Specify --reviewer USER or explicitly pass --allow-unreviewed.")
+        reviewer = input(
+            "GitHub deployment reviewer username (or type 'unreviewed' to allow deployments without approval): "
+        ).strip()
+        if reviewer == "unreviewed":
+            values["allow_unreviewed"] = True
+        elif reviewer:
+            values["reviewer"] = reviewer
+        else:
+            raise BootstrapError("Specify a reviewer or explicitly type 'unreviewed'.")
+    return Inputs(**values)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--subscription", required=True, help="Azure subscription ID")
-    parser.add_argument("--repo", default="sjovang/perks-and-pawns", help="GitHub owner/repository")
-    parser.add_argument("--resource-group", default="rg-perks-and-pawns-beta")
-    parser.add_argument("--app-registration-name", default="perks-and-pawns-beta-github")
+    parser.add_argument("--subscription", help="Azure subscription ID (default: active Azure CLI subscription)")
+    parser.add_argument("--repo", help="GitHub owner/repository (default: origin Git remote)")
+    parser.add_argument("--resource-group", default="rg-perks-and-pawns-beta",
+                        help="Resource group name (default: rg-perks-and-pawns-beta)")
+    parser.add_argument("--app-registration-name", default="perks-and-pawns-beta-github",
+                        help="Entra app name (default: perks-and-pawns-beta-github)")
     parser.add_argument("--client-id", help="Reuse a verified existing Entra application")
     parser.add_argument("--reviewer", help="GitHub username to require as deployment reviewer")
     parser.add_argument("--allow-unreviewed", action="store_true", help="Explicitly allow an environment without a reviewer")
     parser.add_argument("--yes", action="store_true", help="Confirm subscription-wide role assignments")
     try:
-        bootstrap(Inputs(**vars(parser.parse_args())))
+        bootstrap(resolve_inputs(parser.parse_args()))
     except (BootstrapError, ValidationError, KeyboardInterrupt, EOFError) as exc:
         print(f"Bootstrap stopped: {exc}", file=sys.stderr)
         return 1
