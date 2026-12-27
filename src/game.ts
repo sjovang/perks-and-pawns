@@ -14,6 +14,13 @@ export type Piece = {
 };
 export type Board = (Piece | null)[][];
 export type Square = [number, number];
+export type Promotion = Exclude<PieceType, 'king' | 'pawn'>;
+export const promotions: readonly Promotion[] = ['queen', 'rook', 'bishop', 'knight'];
+export function isPromotion(value: unknown): value is Promotion {
+  return promotions.some(type => type === value);
+}
+export type MoveInput = { from: Square; to: Square; promotion?: Promotion };
+export const other = (side: Side): Side => side === 'white' ? 'black' : 'white';
 
 export type Variant = 'standard' | 'chess960';
 export const INITIAL_BOARD_SIZE = 8;
@@ -200,6 +207,36 @@ export function inCheck(board: Board, side: Side): boolean {
   return false;
 }
 
+function expireEffects(board: Board, movingSide: Side, preview: boolean): boolean {
+  let removedBlocker = false;
+  for (let r = 0; r < board.length; r++) for (let c = 0; c < board.length; c++) {
+    const piece = board[r][c];
+    if (!piece || piece.side === movingSide || !(piece.fortified || piece.concealed || piece.decoy)) continue;
+    if (piece.decoy && piece.decoyTurns === 1) {
+      board[r][c] = null;
+      removedBlocker = true;
+      continue;
+    }
+    // Previews share pieces with the live board. Only removing blockers changes attacks.
+    if (preview) continue;
+    delete piece.fortified;
+    if (piece.concealed) {
+      piece.concealed--;
+      if (!piece.concealed) delete piece.concealed;
+    }
+    if (piece.decoy) piece.decoyTurns = (piece.decoyTurns ?? 2) - 1;
+  }
+  return removedBlocker;
+}
+
+export function finishTurn(board: Board, movingSide: Side): void {
+  expireEffects(board, movingSide, false);
+}
+
+function safeThroughExpiry(next: Board, side: Side): boolean {
+  return !inCheck(next, side) && (!expireEffects(next, side, true) || !inCheck(next, side));
+}
+
 function keepsKingSafe(board: Board, from: Square, to: Square): boolean {
   const piece = board[from[0]][from[1]];
   if (!piece || board[to[0]][to[1]]?.type === 'king') return false;
@@ -214,13 +251,13 @@ function keepsKingSafe(board: Board, from: Square, to: Square): boolean {
       transit[from[0]][c] = piece;
       if (inCheck(transit, piece.side)) return false;
     }
-    return !inCheck(castledBoard(board, from, castle), piece.side);
+    return safeThroughExpiry(castledBoard(board, from, castle), piece.side);
   }
   const next = board.map(rank => rank.slice());
   if (piece.type === 'pawn' && from[1] !== to[1] && !next[to[0]][to[1]]) next[from[0]][to[1]] = null;
   next[to[0]][to[1]] = piece;
   next[from[0]][from[1]] = null;
-  return !inCheck(next, piece.side);
+  return safeThroughExpiry(next, piece.side);
 }
 
 export type AppliedMove = {
@@ -277,6 +314,47 @@ export function legalMoves(board: Board, row: number, col: number): Square[] {
   return moves(board, row, col).filter(to => keepsKingSafe(board, [row, col], to));
 }
 
+export function hasLegalMove(board: Board, side: Side): boolean {
+  return board.some((rank, r) => rank.some((piece, c) => piece?.side === side && legalMoves(board, r, c).length > 0));
+}
+
+export function distinctMoves(board: Board, from: Square): MoveInput[] {
+  return legalMoves(board, ...from).flatMap((to): MoveInput[] => {
+    const castle = castleFor(board, from, to);
+    if (castle && to[1] !== castle.rook[1]) return [];
+    return completesPromotion(board, from, to) ? promotions.map(promotion => ({ from, to, promotion })) : [{ from, to }];
+  });
+}
+
+export class PromotionRequired extends Error {
+  constructor() { super('Choose a queen, rook, bishop or knight to promote.'); }
+}
+
+export function completesPromotion(board: Board, from: Square, to: Square): boolean {
+  return board[from[0]][from[1]]?.type === 'pawn' && (to[0] === 0 || to[0] === board.length - 1);
+}
+
+export function completeMove(board: Board, { from, to, promotion }: MoveInput): AppliedMove {
+  const promotes = completesPromotion(board, from, to);
+  if (promotes && promotion === undefined) {
+    if (!legalMoves(board, ...from).some(([r, c]) => r === to[0] && c === to[1])) throw new Error('Move is no longer legal.');
+    throw new PromotionRequired();
+  }
+  if (promotion !== undefined && (!promotes || !isPromotion(promotion))) throw new Error('Invalid promotion.');
+  const result = applyResolvedMove(board, from, to);
+  if (!result) throw new Error('Move is no longer legal.');
+  delete result.piece.ability;
+  delete result.piece.concealed;
+  if (promotion) {
+    const promoted = { ...result.piece, type: promotion };
+    delete promoted.enPassantVulnerable;
+    delete promoted.upgraded;
+    board[to[0]][to[1]] = promoted;
+  }
+  finishTurn(board, result.piece.side);
+  return result;
+}
+
 export function moveOptions(board: Board, row: number, col: number, extra: ReadonlySet<string> = new Set()): Square[] {
   const piece = board[row][col];
   if (!piece) return [];
@@ -286,15 +364,8 @@ export function moveOptions(board: Board, row: number, col: number, extra: Reado
   const candidates = moves(knownBoard, row, col);
   if (piece.type === 'pawn' && !piece.decoy) {
     for (const to of ordinaryMoves(board, row, col)) {
-      const adjacent = board[row][to[1]];
-      if (Math.abs(to[1] - col) === 1 && !board[to[0]][to[1]] && adjacent?.side !== piece.side &&
-          adjacent?.enPassantVulnerable && !candidates.some(([r, c]) => r === to[0] && c === to[1])) candidates.push(to);
-    }
-  }
-  if (piece.type === 'pawn' && piece.upgraded && !piece.decoy) {
-    for (const to of ordinaryMoves(board, row, col)) {
-      if (Math.abs(to[0] - row) === 2 && Math.abs(to[1] - col) === 2 &&
-          !candidates.some(([r, c]) => r === to[0] && c === to[1])) candidates.push(to);
+      // Captures through smoke, en passant and upgraded captures can be absent from the visible board.
+      if (to[1] !== col && !candidates.some(([r, c]) => r === to[0] && c === to[1])) candidates.push(to);
     }
   }
   return candidates.filter(requested => {
@@ -320,10 +391,16 @@ function resolveAttempt(board: Board, from: Square, requested: Square): Square |
   const dr = Math.sign(targetRow - row), dc = Math.sign(targetCol - col);
   const distance = Math.max(Math.abs(targetRow - row), Math.abs(targetCol - col));
   let destination: Square | null = null;
+  let jumped = false;
   for (let step = 1; step <= distance; step++) {
     const r = row + dr * step, c = col + dc * step;
+    if (piece.ability === 'long-march' && !jumped && board[r][c]?.side === piece.side) {
+      jumped = true;
+      continue;
+    }
     if (!legal.some(([mr, mc]) => mr === r && mc === c)) break;
     destination = [r, c];
+    if (board[r][c]) break;
   }
   return destination;
 }

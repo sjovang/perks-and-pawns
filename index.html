@@ -108,6 +108,12 @@
         <div class="room-tools">
           <p id="next-perk" class="perk-timing" hidden></p>
         </div>
+        <p class="rule-notice" id="pool-notice" role="status"></p>
+        <p class="rule-notice" id="tracking-notice" role="status"></p>
+        <div id="declare-move" class="power-resume" hidden>
+          <p role="status">Select the move you’re claiming with. It won’t be played.</p>
+          <button type="button" class="text-button" id="cancel-claim">Cancel claim</button>
+        </div>
         <div class="players" role="group" aria-label="Players">
           <div class="player" role="group" aria-labelledby="white-seat">
             <div class="player-avatar light-avatar" aria-hidden="true">
@@ -176,10 +182,14 @@
         </div>
 
         <div id="match-actions" class="match-actions" aria-label="Match actions" role="group" hidden>
-          <button type="button" class="text-button" id="offer-draw">
-            <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M2 4h12v2H2zm0 6h12v2H2z"/></svg>
-            Offer draw
-          </button>
+          <span id="offer-control" class="offer-control" aria-describedby="offer-tip">
+            <button type="button" class="text-button" id="offer-draw" aria-describedby="offer-tip" disabled>
+              <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M2 4h12v2H2zm0 6h12v2H2z"/></svg>
+              Offer draw
+            </button>
+            <span role="tooltip" id="offer-tip"></span>
+          </span>
+          <button type="button" class="text-button" id="claim-draw">Claim draw</button>
           <button type="button" class="text-button" id="concede">
             <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M2 1h7v2h5v7H8V8H4v7H2zm2 2v3h6v2h2V5H7V3z"/></svg>
             Concede
@@ -211,6 +221,23 @@
       </section>
     </main>
   </div>
+  <dialog id="promotion-dialog" class="info-dialog" aria-labelledby="promotion-title">
+    <h2 id="promotion-title">Promote your pawn</h2>
+    <p id="promotion-detail"></p>
+    <div class="promotion-choices" id="promotion-choices"></div>
+    <form method="dialog" class="power-actions"><button class="text-button">Cancel</button></form>
+  </dialog>
+  <dialog id="claim-dialog" class="info-dialog" aria-labelledby="claim-title" aria-describedby="claim-description">
+    <h2 id="claim-title">Claim a draw</h2>
+    <p id="claim-description">Claim a third occurrence of the same position or 50 moves by each player without a pawn move or capture. Your opponent doesn’t need to agree.</p>
+    <p id="claim-instructions"></p>
+    <p id="claim-error" class="invite-feedback" role="alert"></p>
+    <div class="power-actions">
+      <button type="button" class="power-confirm" id="claim-current">Claim now</button>
+      <button type="button" class="text-button" id="claim-move">Declare a move</button>
+      <form method="dialog"><button class="text-button" autofocus>Cancel</button></form>
+    </div>
+  </dialog>
   <dialog id="draw-dialog" class="info-dialog" aria-labelledby="draw-title" aria-describedby="draw-description">
     <h2 id="draw-title">Draw offered</h2>
     <p id="draw-description">Your opponent offered a draw. Accept to end the game, or decline to keep playing.</p>
@@ -222,7 +249,7 @@
   </dialog>
   <dialog id="concede-dialog" class="info-dialog" aria-labelledby="concede-title" aria-describedby="concede-description">
     <h2 id="concede-title">Concede the match?</h2>
-    <p id="concede-description">Your opponent wins and the game ends immediately.</p>
+    <p id="concede-description">The game ends immediately. Your opponent wins unless they can’t possibly checkmate you, in which case it’s a draw.</p>
     <p id="concede-error" class="invite-feedback" role="status"></p>
     <div class="power-actions">
       <form method="dialog"><button class="text-button" autofocus>Keep playing</button></form>
@@ -241,9 +268,10 @@
       <button type="submit" class="power-confirm" id="feedback-submit">Send feedback</button>
     </form>
   </dialog>
-  <dialog id="power-dialog" class="power-dialog" aria-labelledby="power-title" aria-describedby="power-description">
+  <dialog id="power-dialog" class="power-dialog" aria-labelledby="power-title" aria-describedby="power-description power-reset">
     <h2 id="power-title" tabindex="-1"></h2>
     <p id="power-description"></p>
+    <p class="rule-notice" id="power-reset" role="status"></p>
     <p id="power-error" role="status"></p>
     <div id="power-cards" class="power-cards"></div>
     <div class="power-actions">
@@ -262,6 +290,7 @@
       <section>
         <h3>Move a piece</h3>
         <p>Click or drag one of your pieces to a highlighted square. On a keyboard, navigate with the arrow keys and press Space or Enter to select a piece or make a move.</p>
+        <p>On the far edge, promote a pawn to a queen, rook, bishop or knight. To castle, move your king onto its eligible rook, including in Fischer Random.</p>
       </section>
       <section>
         <h3>Read the fog</h3>
@@ -269,8 +298,13 @@
       </section>
       <section>
         <h3>Play a perk</h3>
-        <p>The countdown uses only your completed moves. When it reaches zero, choose from up to two perks on your next turn, before making your regular move.</p>
-        <p>Both players share one pool. Used perks stay out of offers until no unused perk can be played. Then the pool refills, except for the two banned perks.</p>
+        <p>The countdown uses only your completed moves. Choose one of two perks on your next turn, then make a regular move. Your king must still be safe when effects expire.</p>
+        <p>Both players share one pool. With fewer than two playable perks left, the pool resets. Both bans and any last playable choice stay. If there’s still a gap, a piece-specific Sentry or Radar gives you a private tactical preview.</p>
+      </section>
+      <section>
+        <h3>Draws</h3>
+        <p>After your third perk, you can offer a draw on your turn. Your opponent must accept or decline. You can claim a draw earlier for threefold repetition or the 50-move rule, including by declaring a move without playing it. Review the board to claim before choosing a perk.</p>
+        <p>Five repetitions or 75 moves each without a pawn move or capture end the game automatically, unless the last move checkmates. Capturing a Decoy, Super Sub and Field Promotion reset the count. Stalemate and positions where neither side could ever mate are draws.</p>
       </section>
     </div>
   </dialog>

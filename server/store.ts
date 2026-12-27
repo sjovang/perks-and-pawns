@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { latestSchemaVersion } from './db';
 import { Match, type MatchAction, type MatchEvent, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
-import { INITIAL_BOARD_SIZE, type Side } from '../src/game';
+import { INITIAL_BOARD_SIZE, PromotionRequired, type Promotion, type Side } from '../src/game';
 import { squareName, type PowerId } from '../src/powerups';
 
 export class HttpError extends Error {
@@ -23,19 +23,25 @@ const newToken = () => randomBytes(24).toString('base64url');
 const digest = (token: string) => createHash('sha256').update(token).digest();
 type EventRow = { type: string; side?: Side | null } & Record<string, unknown>;
 
-export type MoveLogEntry = { side: Side; from: string | null; to: string | null };
+export type MoveLogEntry = { side: Side; from: string | null; to: string | null; promotion?: Promotion; castled?: boolean };
 export type PowerLogEntry = { side: Side; power: PowerId; afterMove: number };
 export type PlayerView = MatchView & { host: boolean; joined: boolean; online: boolean; moves: MoveLogEntry[]; powerUses: PowerLogEntry[] };
 export type ConfirmedMove = Pick<MoveEvent, 'from' | 'to' | 'castled'> & { boardSize: number };
 export type ActionResult = { ok: true; move?: ConfirmedMove };
 
-type HistoryEvent = Extract<MatchEvent, { type: 'move' | 'power' }>;
+type HistoryEvent = Extract<MatchEvent, { type: 'setup' | 'move' | 'power' }>;
+
+function restore(snapshot: MatchSnapshot, history: HistoryEvent[]) {
+  const used = snapshot.usedPowers ?? history.flatMap(event => event.type === 'power' ? [event.power] : []);
+  return Match.fromSnapshot(snapshot, used, history);
+}
 
 function gameLog(events: HistoryEvent[], side: Side) {
   const moves: MoveLogEntry[] = [];
   const powerUses: PowerLogEntry[] = [];
   let boardSize = INITIAL_BOARD_SIZE;
   for (const event of events) {
+    if (event.type === 'setup') continue;
     if (event.type === 'power') {
       powerUses.push({ side: event.side, power: event.power, afterMove: moves.length });
       if (event.power === 'expand') boardSize += 2;
@@ -46,6 +52,8 @@ function gameLog(events: HistoryEvent[], side: Side) {
       side: event.side,
       from: own || event.opponentVisibility?.from ? squareName(boardSize, ...event.from) : null,
       to: own || event.opponentVisibility?.to ? squareName(boardSize, ...event.to) : null,
+      ...(event.promoted && (own || event.opponentVisibility?.to) ? { promotion: event.promotion ?? 'queen' } : {}),
+      ...(event.castled && (own || (event.opponentVisibility?.from && event.opponentVisibility.to)) ? { castled: true } : {}),
     });
   }
   return { moves, powerUses };
@@ -123,13 +131,26 @@ export class GameStore {
     });
   }
 
-  /** Reads a player's fog-filtered view without locking the game; records presence at a coalesced cadence. */
+  private async saveMatch(client: pg.PoolClient, id: string, match: Match, events: MatchEvent[], expectedRevision?: number) {
+    const snapshot = match.toSnapshot();
+    const finished = match.phase === 'over';
+    const saved = await client.query(
+      `UPDATE games SET snapshot = $2, snapshot_version = $3, revision = revision + 1, status = $4, result = $5,
+              updated_at = now(), last_activity_at = now(), finished_at = CASE WHEN $4 = 'finished' THEN COALESCE(finished_at, now()) END
+       WHERE id = $1 AND ($6::integer IS NULL OR revision = $6)`,
+      [id, JSON.stringify(snapshot), snapshot.version, finished ? 'finished' : 'active', match.result && JSON.stringify(match.result), expectedRevision],
+    );
+    if (saved.rowCount) await this.appendEvents(client, id, events.map(event => ({ side: null, ...event })));
+    return saved.rowCount;
+  }
+
+  /** Ordinary polls don't lock the game. A legacy upgrade must not overwrite a racing action. */
   async view(id: string, token: string): Promise<PlayerView> {
     const { rows } = await this.pool.query<{
-      snapshot: MatchSnapshot; expired: boolean; side: Side | null; seat_expired: boolean | null;
+      snapshot: MatchSnapshot; revision: number; expired: boolean; side: Side | null; seat_expired: boolean | null;
       host: boolean; joined: boolean; online: boolean; history: HistoryEvent[];
     }>(
-      `SELECT g.snapshot,
+      `SELECT g.snapshot, g.revision,
               g.status <> 'finished' AND g.last_activity_at < now() - $3::interval AS expired,
               s.side, s.last_seen_at < now() - $3::interval AS seat_expired,
               s.side = creator.side AS host,
@@ -141,7 +162,7 @@ export class GameStore {
                 SELECT e.payload FROM game_events e
                 WHERE e.game_id = g.id AND s.last_seen_at >= now() - $3::interval
                   AND (g.status = 'finished' OR g.last_activity_at >= now() - $3::interval)
-                  AND e.type IN ('move', 'power')
+                  AND e.type IN ('setup', 'move', 'power')
                 ORDER BY e.seq
               ) AS history
        FROM games g JOIN game_events creator ON creator.game_id = g.id AND creator.seq = 1 AND creator.type = 'created'
@@ -152,6 +173,11 @@ export class GameStore {
     const row = rows[0];
     if (!row || row.expired) throw notFound();
     if (!row.side || row.seat_expired) throw invalidSeat();
+    const match = restore(row.snapshot, row.history);
+    if (row.snapshot.phase !== 'over' && (!row.snapshot.history || !row.snapshot.usedPowers)) {
+      const saved = await this.transaction(client => this.saveMatch(client, id, match, match.takeEvents(), row.revision));
+      if (!saved) return this.view(id, token);
+    }
     await this.pool.query(
       `WITH seat AS (
          UPDATE game_seats SET last_seen_at = now()
@@ -160,9 +186,8 @@ export class GameStore {
        WHERE id = $1 AND status <> 'finished' AND last_activity_at < now() - $4::interval`,
       [id, row.side, SEAT_HEARTBEAT, GAME_HEARTBEAT],
     );
-    const powerHistory = row.snapshot.usedPowers === undefined ? row.history.flatMap(event => event.type === 'power' ? [event.power] : []) : [];
     return {
-      ...Match.fromSnapshot(row.snapshot, powerHistory).view(row.side),
+      ...match.view(row.side),
       ...gameLog(row.history, row.side),
       host: row.host, joined: row.joined, online: row.online,
     };
@@ -188,29 +213,23 @@ export class GameStore {
       if (!seat || seat.seat_expired) throw invalidSeat();
       if (action?.type !== 'setup' && seats.rows.length !== 2) throw new HttpError(409, 'Wait for your opponent to join.');
       const { snapshot: saved } = game.rows[0];
-      const powerHistory = saved.usedPowers === undefined ? (await client.query<{ power: PowerId }>(
-        `SELECT payload->>'power' AS power FROM game_events WHERE game_id = $1 AND type = 'power' ORDER BY seq`,
+      const history = !saved.history || !saved.usedPowers ? (await client.query<{ payload: HistoryEvent }>(
+        `SELECT payload FROM game_events WHERE game_id = $1 AND type IN ('setup', 'move', 'power') ORDER BY seq`,
         [id],
-      )).rows.map(event => event.power) : [];
-      const match = Match.fromSnapshot(saved, powerHistory);
+      )).rows.map(event => event.payload) : [];
+      const match = restore(saved, history);
+      const migration = match.takeEvents();
       let events: MatchEvent[];
       try {
         events = match.act(seat.side, action, game.rows[0].host_side);
       } catch (error) {
+        if (error instanceof PromotionRequired) throw new HttpError(422, error.message);
         throw new HttpError(400, error instanceof Error ? error.message : 'Invalid action.');
       }
-      const snapshot = match.toSnapshot();
-      const finished = match.phase === 'over';
-      await client.query(
-        `UPDATE games SET snapshot = $2, snapshot_version = $3, revision = revision + 1, status = $4, result = $5,
-                updated_at = now(), last_activity_at = now(), finished_at = CASE WHEN $4 = 'finished' THEN COALESCE(finished_at, now()) END
-         WHERE id = $1`,
-        [id, JSON.stringify(snapshot), snapshot.version, finished ? 'finished' : 'active', match.result && JSON.stringify(match.result)],
-      );
+      await this.saveMatch(client, id, match, [...migration, ...events]);
       await client.query('UPDATE game_seats SET last_seen_at = now() WHERE game_id = $1 AND side = $2', [id, seat.side]);
-      await this.appendEvents(client, id, events.map(event => ({ side: null, ...event })));
       const move = events.find(event => event.type === 'move' && event.side === seat.side);
-      return move?.type === 'move' ? { ok: true, move: { from: move.from, to: move.to, ...(move.castled ? { castled: true } : {}), boardSize: snapshot.board.length } } : { ok: true };
+      return move?.type === 'move' ? { ok: true, move: { from: move.from, to: move.to, ...(move.castled ? { castled: true } : {}), boardSize: match.board.length } } : { ok: true };
     });
   }
 

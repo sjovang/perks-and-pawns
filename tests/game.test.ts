@@ -3,6 +3,19 @@ import { applyResolvedMove, chess960BackRank, hiddenAttacks, isChess960BackRank,
 
 const emptyBoard = (): Board => Array.from({ length: 8 }, () => Array(8).fill(null));
 
+test('Long March resolves a fog overshoot beyond one friendly blocker, not an enemy or second friend', () => {
+  const board = emptyBoard();
+  board[7][0] = { type: 'rook', side: 'white', ability: 'long-march' };
+  board[5][0] = { type: 'pawn', side: 'white' };
+  board[2][0] = { type: 'bishop', side: 'black' };
+  expect(resolveMove(board, [7, 0], [0, 0])).toEqual([2, 0]);
+  expect(resolveMove(board, [7, 0], [2, 0])).toEqual([2, 0]);
+  board[2][0].fortified = true;
+  expect(resolveMove(board, [7, 0], [0, 0])).toEqual([3, 0]);
+  board[4][0] = { type: 'pawn', side: 'white' };
+  expect(resolveMove(board, [7, 0], [0, 0])).toBeNull();
+});
+
 test('initial board has the standard starting arrangement', () => {
   const board = initialBoard();
   expect(board.flat().filter(Boolean)).toHaveLength(32);

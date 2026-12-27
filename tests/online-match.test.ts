@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { inCheck, isChess960BackRank, type PieceType, type Side, type Square } from '../src/game';
+import { inCheck, isChess960BackRank, promotions, type PieceType, type Side, type Square } from '../src/game';
 import { Match, type MatchEvent } from '../src/online-match';
 import { powers } from '../src/powerups';
 
@@ -21,6 +21,21 @@ function endgame() {
 }
 
 describe('multiplayer match', () => {
+  it.each([
+    ['standard', false], ['standard', true], ['chess960', false], ['chess960', true],
+  ] as const)('keeps legal replies and history across a %s reload with fog %s', (variant, fogOfWar) => {
+    const game = new Match();
+    game.act('white', { type: 'setup', interval: 6, variant, fogOfWar });
+    game.act('white', { type: 'ban', id: game.draft[0] });
+    game.act('black', { type: 'ban', id: game.draft[1] });
+    game.act('white', { type: 'move', from: [6, 4], to: [4, 4] });
+    const restored = Match.fromSnapshot(JSON.parse(JSON.stringify(game.toSnapshot())));
+    expect(restored.view('black').options['1,4']).toContainEqual([3, 4]);
+    restored.act('black', { type: 'move', from: [1, 4], to: [3, 4] });
+    expect(Object.keys(restored.toSnapshot().history!.positions)).toHaveLength(3);
+    expect(restored.view('white').board[0][4] === null).toBe(fogOfWar);
+  });
+
   it.each(['white', 'black'] as const)('enforces setup, bans and turns with a %s host', host => {
     const game = new Match();
     const guest = host === 'white' ? 'black' : 'white';
@@ -95,6 +110,7 @@ describe('multiplayer match', () => {
 
   it('only exposes power choices and targets to the acting player', () => {
     const game = started();
+    game.banned = ['radar', 'watch'];
     game.phase = 'choice';
     game.offered = ['scout', 'recon'];
     expect(game.view('white').targets.scout.length).toBeGreaterThan(0);
@@ -109,6 +125,7 @@ describe('multiplayer match', () => {
 
   it('lets a bishop capture one square straight with Detour, then consumes the ability', () => {
     const game = started();
+    game.banned = ['radar', 'watch'];
     game.board[4][4] = { side: 'white', type: 'bishop' };
     game.board[4][5] = { side: 'black', type: 'pawn' };
     expect(game.view('white').options['4,4']).not.toContainEqual([4, 5]);
@@ -169,10 +186,65 @@ describe('multiplayer match', () => {
     game.act('white', { type: 'power', id: 'recon' });
     const restored = Match.fromSnapshot(JSON.parse(JSON.stringify(game.toSnapshot())));
     const events = restored.act('white', { type: 'move', from: [6, 4], to: [4, 4] });
-    expect(events.at(-1)).toEqual({ type: 'offer', side: 'black', powers: ['expand'] });
-    expect(() => restored.act('black', { type: 'power', id: 'recon' })).toThrow('That action is not available.');
+    expect(events.at(-2)).toEqual({ type: 'pool-reset', sequence: 1 });
+    expect(events.at(-1)).toEqual({ type: 'offer', side: 'black', powers: ['expand', expect.any(String)] });
+    expect(new Set(restored.offered).size).toBe(2);
+    expect(restored.view('white')).toMatchObject({ pendingResets: 1, offered: [] });
+    expect(restored.view('black').pendingResets).toBe(1);
+    expect(() => restored.act('black', { type: 'power', id: 'radar' })).toThrow('That action is not available.');
     restored.act('black', { type: 'power', id: 'expand' });
     expect(restored.board).toHaveLength(10);
+    const again = Match.fromSnapshot(restored.toSnapshot());
+    expect(again.view('white').pendingResets).toBe(1);
+    expect(again.view('black').pendingResets).toBe(0);
+    again.counts.white = 12;
+    again.act('black', { type: 'move', from: [2, 5], to: [4, 5] });
+    expect(again.view('white')).toMatchObject({ phase: 'choice', pendingResets: 1 });
+    expect(again.offered).not.toContain('expand');
+  });
+
+  it('keeps the preceding move and gives a lone king two private tactical choices after a full reset', () => {
+    const game = started(6, false);
+    game.banned = ['expand', 'decoy'];
+    game.counts.black = 6;
+    game.board = game.board.map(rank => rank.map(() => null));
+    game.board[7][7] = { type: 'king', side: 'white' };
+    game.board[7][1] = { type: 'rook', side: 'white' };
+    game.board[0][0] = { type: 'king', side: 'black' };
+    game.act('white', { type: 'move', from: [7, 1], to: [6, 1] });
+    expect(game.board[6][1]?.type).toBe('rook');
+    expect(game.offered.slice().sort()).toEqual(['king-radar', 'king-sentry']);
+    for (const id of game.offered) {
+      const resumed = Match.fromSnapshot(game.toSnapshot());
+      expect(resumed.offered).toEqual(game.offered);
+      expect(resumed.view('black').targets[id]).toEqual([{ value: '0,0', square: [0, 0] }]);
+      expect(() => resumed.act('black', { type: 'power', id, target: '7,7' })).toThrow();
+      resumed.act('black', { type: 'power', id, target: '0,0' });
+      expect(resumed.view('black').notice).toContain(id === 'king-sentry' ? 'b8: rook b2' : 'a7: ');
+      expect(resumed.view('white').notice).toBe('');
+      expect(resumed.board).toEqual(game.board);
+      resumed.act('black', { type: 'move', from: [0, 0], to: [1, 0] });
+      expect(resumed.view('black').notice).toBe('');
+    }
+  });
+
+  it('counts successive resets independently for each chooser even after reconnecting', () => {
+    const game = started(6, false);
+    game.banned = ['expand', 'decoy'];
+    game.counts = { white: 5, black: 6 };
+    game.board = game.board.map(rank => rank.map(() => null));
+    game.board[7][7] = { type: 'king', side: 'white' };
+    game.board[7][1] = { type: 'queen', side: 'white' };
+    game.board[0][0] = { type: 'king', side: 'black' };
+    game.act('white', { type: 'move', from: [7, 1], to: [6, 1] });
+    game.act('black', { type: 'power', id: 'king-sentry', target: '0,0' });
+    game.act('black', { type: 'move', from: [0, 0], to: [1, 0] });
+    const restored = Match.fromSnapshot(game.toSnapshot());
+    expect(restored.view('white')).toMatchObject({ phase: 'choice', pendingResets: 2 });
+    expect(restored.view('black')).toMatchObject({ offered: [], pendingResets: 1 });
+    restored.act('white', { type: 'power', id: 'fortify', target: '6,1' });
+    expect(restored.view('white').pendingResets).toBe(0);
+    expect(restored.view('black').pendingResets).toBe(1);
   });
 
   it('refills immediately when the only unused card is unplayable, without restoring bans', () => {
@@ -278,7 +350,7 @@ describe('multiplayer match', () => {
     const opponent: Side = side === 'white' ? 'black' : 'white';
     const last = side === 'white' ? 0 : 7;
     const from: Square = [side === 'white' ? 1 : 6, 1];
-    for (const file of [1, 2]) {
+    for (const file of [1, 2]) for (const promotion of promotions) {
       const game = started(6, false);
       game.turn = side;
       game.board = game.board.map(rank => rank.map(() => null));
@@ -286,13 +358,39 @@ describe('multiplayer match', () => {
       game.board[last][7] = { side: opponent, type: 'king' };
       game.board[from[0]][1] = { side, type: 'pawn' };
       if (file === 2) game.board[last][2] = { side: opponent, type: 'rook' };
-      const [event] = game.act(side, { type: 'move', from, to: [last, file] });
+      const before = game.toSnapshot();
+      expect(() => game.act(side, { type: 'move', from, to: [last, file] })).toThrow(/promote/);
+      expect(game.toSnapshot()).toEqual(before);
+      const [event] = game.act(side, { type: 'move', from, to: [last, file], promotion });
       expect(event).toMatchObject({
-        type: 'move', promoted: true, capture: file === 2 ? { type: 'rook', square: [last, 2] } : null,
+        type: 'move', promoted: true, promotion, capture: file === 2 ? { type: 'rook', square: [last, 2] } : null,
       });
-      expect(game.board[last][file]).toMatchObject({ side, type: 'queen' });
-      expect(game.view(opponent).checked).toBe(true);
+      expect(game.board[last][file]).toEqual({ side, type: promotion });
+      expect(game.view(opponent).checked).toBe(promotion === 'queen' || promotion === 'rook');
     }
+  });
+
+  it('allows a rook underpromotion to avoid stalemate', () => {
+    const game = endgame();
+    game.board[0][0] = game.board[2][1] = null;
+    game.board[1][0] = { type: 'king', side: 'black' };
+    game.board[1][2] = { type: 'pawn', side: 'white' };
+    const queen = Match.fromSnapshot(game.toSnapshot());
+    queen.act('white', { type: 'move', from: [1, 2], to: [0, 2], promotion: 'queen' });
+    expect(queen.result?.reason).toBe('stalemate');
+    game.act('white', { type: 'move', from: [1, 2], to: [0, 2], promotion: 'rook' });
+    expect(game.view('black').options['1,0']).toContainEqual([2, 0]);
+  });
+
+  it('promotes an upgraded pawn only at the expanded edge, without creating en passant rights', () => {
+    const game = started(6, false);
+    game.board = Array.from({ length: 10 }, () => Array(10).fill(null));
+    game.board[9][9] = { side: 'white', type: 'king' };
+    game.board[0][0] = { side: 'black', type: 'king' };
+    game.board[2][4] = { side: 'white', type: 'pawn', upgraded: true };
+    expect(() => game.act('white', { type: 'move', from: [2, 4], to: [1, 4], promotion: 'rook' })).toThrow();
+    game.act('white', { type: 'move', from: [2, 4], to: [0, 4], promotion: 'rook' });
+    expect(game.board[0][4]).toEqual({ type: 'rook', side: 'white' });
   });
 
   it.each([
@@ -362,18 +460,36 @@ describe('multiplayer match', () => {
       expect(inCheck(safe.board, 'white')).toBe(false);
     });
 
-    it.fails('excludes pawn moves that leave the king in check at turn end', () => {
+    it('excludes pawn moves that leave the king in check at turn end', () => {
       expect(game.view('white').options['6,0']).toBeUndefined();
     });
 
-    it.fails('rejects a pawn move that exposes the king at turn end', () => {
+    it('rejects a pawn move that exposes the king at turn end', () => {
       const attempt = Match.fromSnapshot(game.toSnapshot());
       expect(() => attempt.act('white', { type: 'move', from: [6, 0], to: [5, 0] })).toThrow(/legal|blocked/);
+      expect(() => attempt.act('white', { type: 'move', from: [6, 0], to: [4, 0] })).toThrow(/legal|blocked/);
+      expect(attempt.toSnapshot()).toEqual(game.toSnapshot());
     });
+  });
+
+  it('makes the only reply through smoke playable without revealing the victim', () => {
+    const game = started();
+    game.board = game.board.map(rank => rank.map(() => null));
+    game.board[7][0] = { side: 'white', type: 'king' };
+    game.board[6][0] = { side: 'white', type: 'pawn' };
+    game.board[6][2] = { side: 'black', type: 'king' };
+    game.board[5][0] = { side: 'black', type: 'pawn' };
+    game.board[5][1] = { side: 'black', type: 'pawn', concealed: 1 };
+    const view = game.view('white');
+    expect(view.board[5][1]).toBeNull();
+    expect(view.options).toEqual({ '6,0': [[5, 1]] });
+    game.act('white', { type: 'move', from: [6, 0], to: [5, 1] });
+    expect(game.board[5][1]).toEqual({ side: 'white', type: 'pawn' });
   });
 
   it('preserves both castling and immediate en passant through expansion and reconnect', () => {
     const game = started();
+    game.banned = ['radar', 'watch'];
     const original = game.board;
     game.board = original.map(rank => rank.map(() => null));
     game.board[7][4] = original[7][4];
