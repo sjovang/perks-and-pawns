@@ -126,6 +126,7 @@ Older games use verified move and power history for draw tracking where availabl
 | Sign-in | Optional; Discord is the only OpenID Connect provider. Choose **Sign in with Discord**, then a permanent username: 6–32 letters, digits, underscores, or hyphens. Names are case-insensitively unique and [screened](../server/username-policy.ts). |
 | Seat ownership | Creating or joining while signed in links that seat to your account. It follows sign-in and sign-out until the board opens. Games played signed out are not added to your profile. |
 | Profile | Select your username to open `/profile`. See win/draw/loss totals, active games most recently played first, and finished games newest first (25 per page). **Continue** requires this browser to hold the seat. |
+| Avatar | Select **Change avatar**, choose one of the six chess pieces, then **Save avatar**. The default is a pawn. In games your avatar matches your side, White or Black. |
 | Game history | Shows opponent username (or **Anonymous player**), your side, your score, and how the game ended. Opponents see your username in their own history. |
 | Account controls | **Sign out** and **Delete account** are on the profile. Deletion removes your account, sessions, rating/history, and game links; opponents keep their games without your name. |
 

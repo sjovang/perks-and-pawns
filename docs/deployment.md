@@ -175,7 +175,7 @@ If the old `perks-and-pawns-beta` stack and `rg-perks-and-pawns-beta` group stil
 | `game_events` | Ordered event history: creation, join, setup, bans, power offers and activations, moves, result. |
 | `game_seats` | SHA-256 seat-token digest, last use, and owning account (`user_id`). |
 | `game_players` | Seat owners for profile history; retained after seat access expires. |
-| `users` | Account ID, case-insensitively unique username, creation time, rating, peak rating, and rated-game count. |
+| `users` | Account ID, case-insensitively unique username, avatar piece (default pawn), creation time, rating, peak rating, and rated-game count. |
 | `user_identities` | Provider and opaque subject, linked to the account. No profile attributes or provider tokens. |
 | `user_sessions` | SHA-256 session-token digest and expiry. |
 | `rating_history` | One row per player per rated game. |

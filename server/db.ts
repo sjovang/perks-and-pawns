@@ -163,6 +163,14 @@ export const migrations: { version: number; name: string; sql: string }[] = [
       ON CONFLICT DO NOTHING;
     `,
   },
+  {
+    version: 7,
+    name: 'piece-avatars',
+    sql: `
+      ALTER TABLE users ADD COLUMN avatar text NOT NULL DEFAULT 'pawn'
+        CHECK (avatar IN ('king', 'queen', 'rook', 'bishop', 'knight', 'pawn'));
+    `,
+  },
 ];
 
 export const latestSchemaVersion = Math.max(...migrations.map(migration => migration.version));

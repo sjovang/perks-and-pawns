@@ -9,7 +9,7 @@ import { isValidUsername, USERNAME_RULES } from '../src/username';
 import { isUsernameAllowed } from './username-policy';
 import { feedbackPage } from './feedback';
 import type { MatchAction } from '../src/online-match';
-import { isPromotion, type MoveInput, type Square } from '../src/game';
+import { isPieceType, isPromotion, type MoveInput, type Square } from '../src/game';
 import { isPowerId } from '../src/powerups';
 
 const securityHeaders = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
@@ -221,6 +221,7 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
       ]);
       return send(200, {
         username: account.username,
+        avatar: account.avatar,
         rating: account.rating,
         ...(first ? { record: first[0], active: first[1].games, moreActive: first[1].more } : {}),
         games: page.games,
@@ -233,12 +234,19 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
       const providers = auth.providers.map(({ id, name }) => ({ id, name }));
       return send(200, { providers, user: account ? { username: account.username } : null }, token && !account ? [clearSession()] : []);
     }
-    if (url.pathname === '/api/auth/username') {
+    if (url.pathname === '/api/auth/username' || url.pathname === '/api/auth/avatar') {
       if (req.method !== 'POST') return send(405, { error: 'Method not allowed.' });
       requireSameOrigin(req);
       if (!token) throw new HttpError(401, 'Sign in to continue.');
       if (!authLimiter.allow(clientKey(req, trustProxy))) return send(429, { error: 'Too many attempts. Try again later.' });
-      const username = (await readBody(req) as { username?: unknown } | null)?.username;
+      const body = await readBody(req) as { username?: unknown; avatar?: unknown } | null;
+      if (url.pathname === '/api/auth/avatar') {
+        const avatar = body?.avatar;
+        if (!isPieceType(avatar)) throw new HttpError(400, 'Choose a game piece as your avatar.');
+        await accounts.setAvatar(token, avatar);
+        return send(200, { avatar });
+      }
+      const username = body?.username;
       if (!isValidUsername(username)) throw new HttpError(400, USERNAME_RULES);
       if (!isUsernameAllowed(username)) throw new HttpError(422, 'That username isn’t available. Try a different one.');
       const account = await accounts.setUsername(token, username);

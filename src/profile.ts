@@ -1,6 +1,8 @@
 import type { ActiveGame, FinishedGame, PlayerRecord, ProfileResponse } from '../server/store';
 import type { MatchResult } from './online-match';
-import { signInLink, type Session } from './account';
+import { call as accountRequest, signInLink, type Session } from './account';
+import { isPieceType, pieceTypes, type PieceType } from './game';
+import { sprite } from './piece-art';
 
 /** Where this browser keeps the seat token for a game. */
 export const seatKey = (game: string) => `night-gambit:${game}`;
@@ -50,6 +52,12 @@ function span(className: string, text: string): HTMLSpanElement {
 export function initProfile({ onExpired }: { onExpired: () => void }): { update: (session: Session) => void } {
   const root = query<HTMLElement>('#profile');
   const title = query<HTMLElement>('#profile-title');
+  const portrait = query<HTMLElement>('#profile-avatar');
+  const changeAvatar = query<HTMLButtonElement>('#change-avatar');
+  const avatarForm = query<HTMLFormElement>('#avatar-form');
+  const avatarFields = query<HTMLFieldSetElement>('#avatar-form fieldset');
+  const avatarOptions = query<HTMLElement>('#avatar-options');
+  const avatarStatus = query<HTMLElement>('#avatar-status');
   const rating = query<HTMLElement>('#profile-rating');
   const ratingValue = query<HTMLSpanElement>('#profile-rating > span');
   const summary = query<HTMLElement>('#profile-summary');
@@ -77,6 +85,67 @@ export function initProfile({ onExpired }: { onExpired: () => void }): { update:
   root.hidden = false;
   document.title = 'Your profile — Perks & Pawns';
   summary.textContent = 'Loading your profile…';
+
+  const choices = pieceTypes.map(type => {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'avatar';
+    input.value = type;
+    const art = span('avatar-tile', '');
+    art.innerHTML = sprite({ side: 'white', type });
+    art.append(type[0].toUpperCase() + type.slice(1));
+    label.append(input, art);
+    avatarOptions.append(label);
+    return input;
+  });
+
+  function showAvatar(type: PieceType) {
+    portrait.innerHTML = sprite({ side: 'white', type });
+    portrait.setAttribute('aria-label', `Avatar: ${type}`);
+    portrait.hidden = changeAvatar.hidden = false;
+    for (const choice of choices) choice.defaultChecked = choice.value === type;
+  }
+
+  function editAvatar(open: boolean) {
+    avatarForm.reset();
+    avatarForm.hidden = !open;
+    changeAvatar.setAttribute('aria-expanded', String(open));
+    avatarStatus.textContent = '';
+    if (open) choices.find(choice => choice.checked)?.focus();
+    else changeAvatar.focus();
+  }
+
+  changeAvatar.addEventListener('click', () => editAvatar(avatarForm.hidden));
+  query('#cancel-avatar').addEventListener('click', () => editAvatar(false));
+  avatarForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (avatarFields.disabled) return;
+    const avatar = new FormData(avatarForm).get('avatar');
+    if (!isPieceType(avatar)) {
+      avatarStatus.textContent = 'Choose a piece to save your avatar.';
+      return;
+    }
+    const name = shown;
+    avatarFields.disabled = changeAvatar.disabled = true;
+    avatarStatus.textContent = 'Saving avatar…';
+    const { status } = await accountRequest('/api/auth/avatar', 'POST', { avatar });
+    avatarFields.disabled = changeAvatar.disabled = false;
+    if (name !== shown) return;
+    if (status === 401) {
+      avatarStatus.textContent = 'Your sign-in expired. Sign in again to change your avatar.';
+      expired = true;
+      onExpired();
+    } else if (status === 200) {
+      showAvatar(avatar);
+      editAvatar(false);
+      avatarStatus.textContent = 'Avatar saved.';
+    } else {
+      avatarStatus.textContent = status === 429 ? 'Too many attempts. Wait a few minutes, then try again.'
+        : 'Couldn’t save your avatar. Check your connection and try again.';
+      choices.find(choice => choice.checked)?.focus();
+    }
+  });
 
   /** The row header: opponent, then when the game started and which side the player has. */
   function gameHeader(game: ActiveGame | FinishedGame, unnamed: string, ongoing: boolean): { cell: HTMLTableCellElement; date: string } {
@@ -149,24 +218,19 @@ export function initProfile({ onExpired }: { onExpired: () => void }): { update:
       more.setAttribute('aria-disabled', 'true');
       more.textContent = 'Loading older games…';
     } else status.textContent = 'Loading your games…';
-    let response: Response | null = null;
-    try {
-      response = await fetch(`/api/profile${before ? `?before=${encodeURIComponent(before)}` : ''}`, { cache: 'no-store' });
-    } catch {
-      response = null;
-    }
-    const body = response?.ok ? await response.json().catch(() => null) as ProfileResponse | null : null;
+    const response = await accountRequest(`/api/profile${before ? `?before=${encodeURIComponent(before)}` : ''}`);
+    const body = response.status === 200 ? response.body as ProfileResponse | null : null;
     if (id !== generation) return;
     loading = false;
     more.removeAttribute('aria-disabled');
     more.textContent = 'Show older games';
-    if (response?.status === 401) {
+    if (response.status === 401) {
       expired = true;
       onExpired();
       return;
     }
     const hadFocus = document.activeElement === more || document.activeElement === retry;
-    if (!body || !Array.isArray(body.games) || !Number.isInteger(body.rating)) {
+    if (!body || !Array.isArray(body.games) || !Number.isInteger(body.rating) || !isPieceType(body.avatar)) {
       failedPage = before;
       status.textContent = before
         ? 'Couldn’t load older games. Check your connection and try again.'
@@ -176,6 +240,7 @@ export function initProfile({ onExpired }: { onExpired: () => void }): { update:
       if (hadFocus) retry.focus();
       return;
     }
+    if (!before) showAvatar(body.avatar);
     ratingValue.textContent = String(body.rating);
     rating.hidden = false;
     if (body.record) summary.textContent = recordSummary(body.record);
@@ -216,6 +281,9 @@ export function initProfile({ onExpired }: { onExpired: () => void }): { update:
     status.textContent = '';
     rating.hidden = true;
     ratingValue.textContent = '';
+    portrait.hidden = changeAvatar.hidden = avatarForm.hidden = true;
+    changeAvatar.setAttribute('aria-expanded', 'false');
+    avatarStatus.textContent = '';
     historyPanel.hidden = accountPanel.hidden = name === null;
     signIn.hidden = user !== null;
     title.textContent = name ?? 'Your profile';

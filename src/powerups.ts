@@ -1,4 +1,4 @@
-import { bishopBankSquares, boardBorder, completeMove, distinctMoves, hasLegalMove, INITIAL_BOARD_SIZE, inCheck, legalMoves, moves, pawnAttackSquares, visibleSquares, type Board, type Piece, type PieceType, type Side, type Square } from './game';
+import { bishopBankSquares, boardBorder, completeMove, distinctMoves, hasLegalMove, INITIAL_BOARD_SIZE, inCheck, legalMoves, moves, pawnAttackSquares, pieceTypes, visibleSquares, type Board, type Piece, type Side, type Square } from './game';
 export { finishTurn, hasLegalMove } from './game';
 
 export const powers = [
@@ -24,7 +24,6 @@ export const powers = [
   { id: 'backstrike', name: 'Backstrike', description: 'Let a pawn capture one square diagonally backward until it moves.' },
 ] as const;
 
-const pieceTypes: PieceType[] = ['king', 'queen', 'rook', 'bishop', 'knight', 'pawn'];
 const tacticalPowers = pieceTypes.flatMap(piece => (['sentry', 'radar'] as const).map(art => ({
   id: `${piece}-${art}` as const, piece, art,
   name: `${piece[0].toUpperCase()}${piece.slice(1)}’s ${art === 'sentry' ? 'Sentry' : 'Radar'}`,

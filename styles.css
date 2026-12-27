@@ -170,8 +170,6 @@ h2, p { margin: 0; }
 }
 .player-avatar { flex: 0 0 32px; width: 32px; height: 32px; display: grid; place-items: center; background: var(--board-frame); }
 .player-avatar svg { width: 23px; height: 23px; }
-.dark-avatar { color: var(--white-seat-ink); }
-.light-avatar { color: var(--pale-ink); }
 .player-details { flex: 1; min-width: 0; }
 .player-details strong { display: flex; align-items: baseline; font-size: 15px; white-space: nowrap; }
 .player-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -396,8 +394,22 @@ h2, p { margin: 0; }
 .profile { width: min(100%, 720px); margin: 0 auto; padding-top: clamp(8px, 3vw, 24px); }
 .profile [hidden] { display: none; }
 .profile h1 { margin: 0; font-size: 32px; line-height: 1.15; letter-spacing: -.03em; overflow-wrap: anywhere; text-wrap: balance; }
-.profile-rating { margin-top: 6px; color: var(--muted); font-size: 16px; line-height: 1.5; }
+.profile-heading, .profile-details { display: flex; align-items: center; gap: 16px; }
+.profile-details { flex-wrap: wrap; gap: 0 var(--action-gap); }
+.profile-avatar { display: grid; place-items: center; flex: 0 0 76px; aspect-ratio: 1; background: var(--board-frame); }
+.profile-rating { color: var(--muted); font-size: 16px; line-height: 1.5; }
 .profile-rating span { color: var(--ink); font-family: var(--mono); }
+#change-avatar { color: var(--accent-bright); text-decoration: underline; text-underline-offset: 3px; }
+#avatar-form { padding-block: 16px; }
+#avatar-form fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+#avatar-form legend { padding: 0 0 12px; font-weight: 700; }
+.setup-options.avatar-options { max-width: 520px; grid-auto-flow: row; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--action-gap); }
+.avatar-options .avatar-tile { gap: 6px; padding: 8px 0; font-size: 14px; }
+.avatar-options input:checked + .avatar-tile { box-shadow: inset 0 0 0 3px var(--canvas); }
+.avatar-tile .piece { width: 44px; height: 44px; pointer-events: none; }
+@media (max-width: 460px) {
+  .setup-options.avatar-options { grid-template-columns: repeat(3, 1fr); }
+}
 .profile-summary { min-block-size: 1.5em; margin-top: 8px; color: var(--muted); font-size: 16px; line-height: 1.5; }
 .profile-sign-in { display: flex; flex-wrap: wrap; gap: var(--action-gap); margin-top: 20px; }
 .profile-panel { margin-top: 40px; }

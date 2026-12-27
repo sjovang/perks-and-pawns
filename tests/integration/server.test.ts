@@ -82,7 +82,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await call(before.url, '/healthz')).status).toBe(200);
     expect((await call(before.url, '/readyz')).status).toBe(503);
     const results = await Promise.all([migrate(db), migrate(db), migrate(db)]);
-    expect(results.flat()).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(results.flat()).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(await migrate(db)).toEqual([]);
     expect((await call(before.url, '/readyz')).status).toBe(200);
     await stopInstance(before);
@@ -587,7 +587,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     beforeAll(async () => {
       idp = await startFakeIdp();
       await ensureAppRole(db, user.name, user.password);
-      app = await startInstance({ user, auth: { publicUrl: new URL(origin), providers: [idp.provider] } });
+      app = await startInstance({ user, authLimiter: new RateLimiter(120, 60_000), auth: { publicUrl: new URL(origin), providers: [idp.provider] } });
     });
     afterAll(() => idp.close());
 
@@ -652,7 +652,29 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       await db.query("DELETE FROM users WHERE username IN ('abcdef', $1)", ['b'.repeat(32)]);
     });
 
-    it('stores nothing beyond the provider subject, a chosen username, rating totals and hashed session tokens', async () => {
+    it('defaults to a pawn and keeps the chosen piece across sign-ins and game views', async () => {
+      const { cookie } = await signIn('subject-avatar');
+      const set = (avatar: unknown) => send(cookie, '/api/auth/avatar', 'POST', { avatar });
+      expect((await set('rook')).status).toBe(409);
+      await send(cookie, '/api/auth/username', 'POST', { username: 'Piece_Fan' });
+      expect((await call(app.url, '/api/profile', { cookie })).body.avatar).toBe('pawn');
+      const host = (await call(app.url, '/api/rooms', { method: 'POST', cookie })).body;
+      const guest = (await call(app.url, `/api/rooms/${host.id}/join`, { method: 'POST' })).body;
+      for (const avatar of ['king', 'queen', 'rook', 'bishop', 'pawn', 'knight']) {
+        expect(await set(avatar)).toMatchObject({ status: 200, body: { avatar } });
+        const view = await call(app.url, `/api/rooms/${host.id}`, { token: guest.token });
+        expect(view.body.players[host.side].avatar).toBe(avatar);
+      }
+      for (const invalid of ['white-knight', 'dragon', null, ['rook']]) {
+        expect((await set(invalid)).status).toBe(400);
+      }
+      await send(cookie, '/api/auth/logout', 'POST');
+      expect((await set('queen')).status).toBe(401);
+      const returning = await signIn('subject-avatar');
+      expect((await call(app.url, '/api/profile', { cookie: returning.cookie })).body.avatar).toBe('knight');
+    });
+
+    it('stores only the provider subject, username, avatar piece, rating totals and hashed session tokens', async () => {
       const { rows } = await db.query<{ table_name: string; column_name: string }>(
         `SELECT table_name, column_name FROM information_schema.columns
          WHERE table_schema = 'public' AND table_name IN ('users', 'user_identities', 'user_sessions') ORDER BY table_name, column_name`,
@@ -662,7 +684,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       expect(columns).toEqual({
         user_identities: ['provider', 'subject', 'user_id'],
         user_sessions: ['expires_at', 'token_hash', 'user_id'],
-        users: ['created_at', 'id', 'rated_games', 'rating', 'rating_peak', 'username'],
+        users: ['avatar', 'created_at', 'id', 'rated_games', 'rating', 'rating_peak', 'username'],
       });
       const { cookie } = await signIn('subject-hash');
       const token = cookie.split('=')[1];
@@ -683,6 +705,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
 
       const { cookie } = await signIn('subject-origin');
       expect((await send(cookie, '/api/auth/username', 'POST', { username: 'Intruder' }, { origin: 'https://evil.example' })).status).toBe(403);
+      expect((await send(cookie, '/api/auth/avatar', 'POST', { avatar: 'rook' }, { origin: 'https://evil.example' })).status).toBe(403);
       expect((await send(cookie, '/api/auth/account', 'DELETE', undefined, { origin: 'null' })).status).toBe(403);
       expect((await send('', '/api/auth/username', 'POST', { username: 'Nobody' })).status).toBe(401);
       expect((await get('/api/auth/nope/login')).status).toBe(404);
@@ -732,7 +755,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       expect(await profile('')).toMatchObject({ status: 401 });
       expect(await profile(alice)).toEqual({
         status: 200,
-        body: { username: 'Alice_Plays', rating: 1500, record: { played: 0, wins: 0, draws: 0, losses: 0 }, active: [], moreActive: false, games: [], next: null },
+        body: { username: 'Alice_Plays', avatar: 'pawn', rating: 1500, record: { played: 0, wins: 0, draws: 0, losses: 0 }, active: [], moreActive: false, games: [], next: null },
       });
 
       const won = await create(alice);
@@ -760,6 +783,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       expect(history.status).toBe(200);
       expect(history.body).toEqual({
         username: 'Alice_Plays',
+        avatar: 'pawn',
         rating: 1500,
         record: { played: 2, wins: 1, draws: 1, losses: 0 },
         // Unfinished games are listed apart from the history, most recently played first.
@@ -903,8 +927,8 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
         const finished = (await play(room, { token: white.token })).body;
         expect(finished).toMatchObject({ phase: 'over', result: { winner: 'black', reason: 'checkmate' }, rated: true });
         expect(finished.players).toEqual({
-          white: { username: names.white, rating: 1480 },
-          black: { username: names.black, rating: 1520 },
+          white: { username: names.white, avatar: 'pawn', rating: 1480 },
+          black: { username: names.black, avatar: 'pawn', rating: 1520 },
         });
         const cookies = { white: white === host ? hostCookie : guestCookie, black: black === host ? hostCookie : guestCookie };
         expect(await play('/api/profile', { cookie: cookies.white })).toMatchObject({ status: 200, body: { username: names.white, rating: 1480 } });
@@ -954,7 +978,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
         expect((await play(`${room}/action`, { token: white.token, body: { type: 'concede' } })).status).toBe(200);
         const over = (await play(room, { token: host.token })).body;
         expect(over).toMatchObject({ phase: 'over', result: { winner: 'black', reason: 'concession' }, rated: false });
-        expect(over.players).toEqual({ [host.side]: { username: 'Casual_One', rating: 1500 }, [guest.side]: { username: 'Casual_Two', rating: 1500 } });
+        expect(over.players).toEqual({ [host.side]: { username: 'Casual_One', avatar: 'pawn', rating: 1500 }, [guest.side]: { username: 'Casual_Two', avatar: 'pawn', rating: 1500 } });
         expect((await db.query('SELECT 1 FROM rating_history WHERE game_id = $1', [host.id])).rowCount).toBe(0);
         const totals = await db.query("SELECT rating, rated_games FROM users WHERE username IN ('Casual_One', 'Casual_Two')");
         expect(totals.rows).toEqual([{ rating: 1500, rated_games: 0 }, { rating: 1500, rated_games: 0 }]);
