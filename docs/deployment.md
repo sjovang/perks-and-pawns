@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [Local development](../CONTRIBUTING.md)
 
-[Infrastructure](#infrastructure) · [Setup](#one-time-setup) · [Inputs](#github-environment-inputs) · [Releases](#releases) · [Operations](#operations) · [Backups](#backups-and-restore) · [Schema](#database-schema)
+[Infrastructure](#infrastructure) · [Setup](#one-time-setup) · [GitHub environment variables and secrets](#github-environment-inputs) · [Releases](#releases) · [Operations](#operations) · [Backups](#backups-and-restore) · [Schema](#database-schema)
 
 ## Infrastructure
 
@@ -78,20 +78,26 @@ Get an existing ID with `gh variable get AZURE_CLIENT_ID --env beta` (or `--env 
 
 ### GitHub environment inputs
 
-Set inputs on the target GitHub environment. Legacy beta repository variables still work as fallbacks; environment variables take precedence. The separate production group variable prevents an old beta variable from targeting beta during a production release.
+Configure the [Deploy workflow](../.github/workflows/deploy-beta.yml) inputs under **Settings > Environments > beta** or **production**. Use **Environment variables** or **Environment secrets** as indicated. Environment values take precedence over repository values with the same name; production never uses the beta resource group variable.
 
-| Input | Type | Required? | Purpose |
+| Name | Store as | Required? | Description |
 | --- | --- | --- | --- |
-| `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | Variables | Yes | Azure deployment identity and target subscription. |
-| `AZURE_RESOURCE_GROUP` | Variable | Beta only | Beta resource group. |
-| `AZURE_PRODUCTION_RESOURCE_GROUP` | Variable | Production only | Production resource group. |
-| `POSTGRES_ADMIN_PASSWORD`, `APP_DB_PASSWORD` | Secrets | Yes | Separate long random passwords for the database administrator and restricted runtime role. |
-| `APP_NAME` | Variable | No | Resource name prefix; default `perks-and-pawns`. |
-| `ALERT_EMAIL` | Variable | No | Enables budget and PostgreSQL storage alerts. |
-| `CUSTOM_DOMAIN`, `CUSTOM_DOMAIN_CERTIFICATE_ID` | Variables | Pair for beta custom domain | Hostname and certificate resource ID. |
-| `PRODUCTION_CUSTOM_DOMAIN`, `PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID` | Variables | Pair for production custom domain | Hostname and certificate resource ID. |
-| `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | Variable, secret | Pair for Discord sign-in | Discord application credentials. Leave both unset to disable sign-in. |
-| `FEEDBACK_ADMIN_PASSWORD` | Secret | No | Strong, unique password for `/feedback`; username `feedback`. Unset disables review. |
+| `AZURE_CLIENT_ID` | Variable | Both environments | Client ID of the Entra app or managed identity with the environment's federated OIDC credential. No Azure client secret is needed. |
+| `AZURE_TENANT_ID` | Variable | Both environments | Entra tenant ID for the deployment identity. |
+| `AZURE_SUBSCRIPTION_ID` | Variable | Both environments | Azure subscription ID where the deployment stack runs. |
+| `AZURE_RESOURCE_GROUP` | Variable | Beta only | Name of the beta resource group the stack creates or reuses. |
+| `AZURE_PRODUCTION_RESOURCE_GROUP` | Variable | Production only | Name of the production resource group the stack creates or reuses. Do not target the beta resource group. |
+| `POSTGRES_ADMIN_PASSWORD` | Secret | Both environments | Strong, unique password for the PostgreSQL server administrator used by the migration job. |
+| `APP_DB_PASSWORD` | Secret | Both environments | Separate strong password for the restricted PostgreSQL role `game_app` used by the app and cleanup job. |
+| `APP_NAME` | Variable | Optional | Resource naming base. Defaults to `perks-and-pawns`; keep the configured value for an existing deployment. |
+| `ALERT_EMAIL` | Variable | Optional | Email address for budget and PostgreSQL storage alerts. Unset disables both. |
+| `CUSTOM_DOMAIN` | Variable | Optional, beta only | Public hostname without a scheme or path (e.g. `beta.example.com`). Set with `CUSTOM_DOMAIN_CERTIFICATE_ID`. |
+| `CUSTOM_DOMAIN_CERTIFICATE_ID` | Variable | Optional, beta only | Full Azure resource ID of the certificate covering `CUSTOM_DOMAIN`, in beta's Container Apps environment. |
+| `PRODUCTION_CUSTOM_DOMAIN` | Variable | Optional, production only | Public hostname without a scheme or path (e.g. `play.example.com`). Set with `PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID`. |
+| `PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID` | Variable | Optional, production only | Full Azure resource ID of the certificate covering `PRODUCTION_CUSTOM_DOMAIN`, in production's Container Apps environment. |
+| `DISCORD_CLIENT_ID` | Variable | Optional | Application ID from the Discord Developer Portal. Set with `DISCORD_CLIENT_SECRET` to enable sign-in. |
+| `DISCORD_CLIENT_SECRET` | Secret | Optional | Client secret from the same Discord application. Leave both Discord inputs unset to disable sign-in. |
+| `FEEDBACK_ADMIN_PASSWORD` | Secret | Optional | Strong, unique password for the `feedback` user at `/feedback`. Unset disables review. |
 
 ### Custom domain
 
