@@ -152,6 +152,29 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(stored.rows.map(row => row.token_hash.toString())).not.toContain(white.token);
   });
 
+  it('saves the host’s fog setting and shows full move history to both seats when fog is off', async () => {
+    const server = await startInstance();
+    const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const act = (token: string, body: unknown) => call(server.url, `${room}/action`, { method: 'POST', token, body });
+    const view = async (token: string) => (await call(server.url, room, { token })).body;
+    expect((await act(host.token, { type: 'setup', interval: 6, fogOfWar: 'false' })).status).toBe(400);
+    expect((await act(host.token, { type: 'setup', interval: 6, fogOfWar: false })).status).toBe(200);
+    const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
+    const { draft } = await view(guest.token);
+    expect((await act(white.token, { type: 'ban', id: draft[0] })).status).toBe(200);
+    expect((await act(black.token, { type: 'ban', id: draft[1] })).status).toBe(200);
+    expect((await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] })).status).toBe(200);
+    const blackView = await view(black.token);
+    expect(blackView).toMatchObject({
+      phase: 'playing', fogOfWar: false, threatened: [], attacking: [], attackTargets: [],
+      moves: [{ side: 'white', from: 'e2', to: 'e4' }],
+    });
+    expect(blackView.board[7][0]).toEqual({ side: 'white', type: 'rook' });
+    expect((await view(white.token)).board[0][0]).toEqual({ side: 'black', type: 'rook' });
+  });
+
   it('returns only the mover’s committed landing when fog shortens a capture', async () => {
     const server = await startInstance();
     const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;

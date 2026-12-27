@@ -221,6 +221,7 @@ h2, p { margin: 0; }
 .room-invite .invite-controls { max-width: 580px; }
 #game-setup { margin-top: 20px; }
 .setup-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 12px 0; border-block: 1px solid #765e62; }
+.setup-row + .setup-row { border-top: 0; }
 .setup-label { display: grid; gap: 4px; }
 .setup-label span { color: var(--muted); font-size: 14px; }
 .setup-options { display: grid; grid-auto-columns: minmax(44px, 3.5rem); grid-auto-flow: column; gap: 4px; }

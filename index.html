@@ -70,6 +70,16 @@
               <label><input type="radio" name="power-interval" value="10"><span>10</span></label>
             </div>
           </div>
+          <div class="setup-row">
+            <div class="setup-label">
+              <strong id="fog-label">Fog of war</strong>
+              <span id="fog-hint">Hide distant squares and show threat markers</span>
+            </div>
+            <div class="setup-options" role="radiogroup" aria-labelledby="fog-label" aria-describedby="fog-hint">
+              <label><input type="radio" name="fog-of-war" value="on" checked><span>On</span></label>
+              <label><input type="radio" name="fog-of-war" value="off"><span>Off</span></label>
+            </div>
+          </div>
           <p id="setup-error" role="status"></p>
           <button type="submit" class="power-confirm" id="setup-start">Save settings</button>
         </form>
@@ -236,7 +246,7 @@
     <div class="field-manual">
       <section>
         <h3>Set up a match</h3>
-        <p>The host shares the private link and sets the perk frequency. Colors are assigned at random. After both players join, White and then Black each ban one card before the board opens.</p>
+        <p>The host shares the private link, sets the perk frequency, and chooses whether to use fog of war. Colors are assigned at random. After both players join, White and then Black each ban one card before the board opens.</p>
       </section>
       <section>
         <h3>Move a piece</h3>
@@ -244,7 +254,7 @@
       </section>
       <section>
         <h3>Read the fog</h3>
-        <p><strong>!</strong> marks an unseen threat; <strong>+</strong> means your piece attacks an unseen opponent. Fog can change where a move lands: rooks, bishops and queens stop at the first unseen enemy on their path and capture it. Pawns stop before a blocker. Your king must stay out of check, even from an unseen attacker.</p>
+        <p>With fog on, <strong>!</strong> marks an unseen threat and <strong>+</strong> means your piece attacks an unseen opponent. Rooks, bishops and queens stop at the first unseen enemy on their path and capture it. Pawns stop before a blocker. With fog off, both players see the whole board without these markers. Your king must stay out of check in either mode.</p>
       </section>
       <section>
         <h3>Play a perk</h3>

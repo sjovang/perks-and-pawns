@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { initialBoard, moves, type Board } from '../src/game';
-import { applyPower, boardTargets, eligiblePowers, finishTurn, isPowerDue, powerOfferPool, powers, sample, squareFile, squareName, squareRank, targets, type PowerState } from '../src/powerups';
+import { applyPower, boardTargets, eligiblePowers, finishTurn, isPowerDue, matchPowerIds, powerOfferPool, powers, sample, squareFile, squareName, squareRank, targets, type PowerState } from '../src/powerups';
 
 const state = (board: Board = initialBoard()): PowerState => ({ board, captured: [], reveal: new Set(), message: '' });
 const empty = (): Board => Array.from({ length: 8 }, () => Array(8).fill(null));
@@ -18,6 +18,19 @@ test('the catalog has an even number of distinct cards', () => {
   const cards = new Set(powers.map(({ id }) => id));
   expect(cards.size).toBe(powers.length);
   expect(cards.size % 2, `Expected an even number of cards, found ${cards.size}`).toBe(0);
+});
+
+test('clear-board matches leave fog-only cards out of the draft and offers, and allow decoys on distant empty squares', () => {
+  const clear = { ...state(), fogOfWar: false };
+  const available = eligiblePowers(clear, 'white', []);
+  const draftPool = matchPowerIds(false);
+  for (const id of ['recon', 'scout', 'sentry', 'radar', 'watch', 'smoke', 'royal', 'crossroads']) {
+    expect(draftPool).not.toContain(id);
+    expect(available).not.toContain(id);
+  }
+  expect(available).toContain('decoy');
+  expect(targets('decoy', state(), 'white').map(({ value }) => value)).not.toContain('2,4');
+  expect(applyPower(clear, 'white', 'decoy', '2,4').board[2][4]).toMatchObject({ side: 'white', decoy: true });
 });
 
 test.each([6, 8, 10])('power-ups are due after every %i completed moves per player', interval => {
