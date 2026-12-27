@@ -128,7 +128,7 @@ export function applyMatchAction(current: Match, side: Side, action: MatchAction
   finishTurn(match.board, side);
   match.reveal = [];
   match.turn = other(side);
-  match.events.push({ type: 'move', at, side, requested: [...action.to], from: [...action.from], to: [...destination], capture: applied.capture, rook: applied.rook, position: position(match) });
+  match.events.push({ type: 'move', at, side, requested: [...action.to], from: [...action.from], to: [...applied.to], capture: applied.capture, rook: applied.rook, position: position(match) });
   if (isPowerDue(match.moveCounts[match.turn], match.interval, match.rewarded[match.turn])) {
     const { available, refreshed } = powerOfferPool(powerState(match), match.turn, match.banned, match.usedPowers);
     if (refreshed) match.usedPowers = [];

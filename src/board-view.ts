@@ -50,7 +50,7 @@ export function sameSquare(a: Square | undefined, b: Square): boolean {
 }
 
 export function shortenedLanding(move: ConfirmedMove, requested: Square): string {
-  return sameSquare(move.to, requested) ? '' : `Move stopped at ${squareName(move.boardSize, ...move.to)}.`;
+  return move.castled || sameSquare(move.to, requested) ? '' : `Move stopped at ${squareName(move.boardSize, ...move.to)}.`;
 }
 
 export function canAnimateLanding(

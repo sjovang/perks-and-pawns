@@ -15,9 +15,10 @@ export type Piece = {
 export type Board = (Piece | null)[][];
 export type Square = [number, number];
 
+export type Variant = 'standard' | 'chess960';
 export const INITIAL_BOARD_SIZE = 8;
 
-const backRank: PieceType[] = ['rook', 'knight', 'bishop', 'queen', 'king', 'bishop', 'knight', 'rook'];
+export const STANDARD_BACK_RANK: readonly PieceType[] = ['rook', 'knight', 'bishop', 'queen', 'king', 'bishop', 'knight', 'rook'];
 const inside = (board: Board, r: number, c: number) => r >= 0 && r < board.length && c >= 0 && c < board.length;
 
 export function boardBorder(boardSize: number): number {
@@ -29,7 +30,38 @@ export function pawnStartRow(boardSize: number, side: Side): number {
   return side === 'white' ? boardSize - 1 - offset : offset;
 }
 
-export function initialBoard(): Board {
+/**
+ * Draws one of the 960 Fischer Random back ranks with equal probability:
+ * bishops on opposite-coloured squares and the king somewhere between the rooks.
+ */
+export function chess960BackRank(random = Math.random): PieceType[] {
+  const rank: (PieceType | null)[] = Array(INITIAL_BOARD_SIZE).fill(null);
+  const pick = (files: number[]) => files[Math.floor(random() * files.length)];
+  const empty = () => rank.flatMap((piece, file) => piece ? [] : [file]);
+  rank[pick([0, 2, 4, 6])] = 'bishop';
+  rank[pick([1, 3, 5, 7])] = 'bishop';
+  rank[pick(empty())] = 'queen';
+  rank[pick(empty())] = 'knight';
+  rank[pick(empty())] = 'knight';
+  const [left, middle, right] = empty();
+  rank[left] = 'rook';
+  rank[middle] = 'king';
+  rank[right] = 'rook';
+  return rank as PieceType[];
+}
+
+export function isChess960BackRank(rank: readonly PieceType[]): boolean {
+  const files = (type: PieceType) => rank.flatMap((piece, file) => piece === type ? [file] : []);
+  const [bishopA, bishopB] = files('bishop');
+  const [rookA, rookB] = files('rook');
+  const [king] = files('king');
+  return rank.length === INITIAL_BOARD_SIZE && files('bishop').length === 2 && files('rook').length === 2 &&
+    files('knight').length === 2 && files('queen').length === 1 && files('king').length === 1 &&
+    (bishopA + bishopB) % 2 === 1 && rookA < king && king < rookB;
+}
+
+/** Both sides mirror the same back rank, as Chess960 requires. */
+export function initialBoard(backRank: readonly PieceType[] = STANDARD_BACK_RANK): Board {
   const board: Board = Array.from({ length: INITIAL_BOARD_SIZE }, () => Array(INITIAL_BOARD_SIZE).fill(null));
   for (let c = 0; c < INITIAL_BOARD_SIZE; c++) {
     board[0][c] = { side: 'black', type: backRank[c], ...(backRank[c] === 'king' || backRank[c] === 'rook' ? { castleEligible: true } : {}) };
@@ -89,26 +121,59 @@ function ordinaryMoves(board: Board, row: number, col: number): Square[] {
   return result;
 }
 
-// Castling rights belong only to original pieces, not to their board coordinates.
-function castleRook(board: Board, from: Square, to: Square): Square | null {
-  const [row, col] = from;
+type Castle = { rook: Square; kingTo: Square; rookTo: Square };
+
+/**
+ * Chess960 castling, which also covers the standard arrangement: the king ends on the
+ * original c- or g-file and the rook beside it on the d- or f-file. Castling rights
+ * belong only to original pieces, not to their board coordinates.
+ */
+function castles(board: Board, row: number, col: number): Castle[] {
   const king = board[row][col];
-  if (king?.type !== 'king' || king.decoy || !king.castleEligible || to[0] !== row || Math.abs(to[1] - col) !== 2) return null;
-  const direction = Math.sign(to[1] - col);
-  for (let c = col + direction; inside(board, row, c); c += direction) {
-    const occupant = board[row][c];
-    if (!occupant) continue;
-    return Math.abs(c - col) >= 3 && occupant.side === king.side && occupant.type === 'rook' &&
-      !occupant.decoy && occupant.castleEligible ? [row, c] : null;
+  if (king?.type !== 'king' || king.decoy || !king.castleEligible) return [];
+  const border = boardBorder(board.length);
+  const result: Castle[] = [];
+  for (const direction of [-1, 1]) {
+    for (let c = col + direction; inside(board, row, c); c += direction) {
+      const rook = board[row][c];
+      if (rook?.side !== king.side || rook.type !== 'rook' || rook.decoy || !rook.castleEligible) continue;
+      const kingTo: Square = [row, border + (direction > 0 ? 6 : 2)];
+      const rookTo: Square = [row, border + (direction > 0 ? 5 : 3)];
+      const files = [col, c, kingTo[1], rookTo[1]];
+      let clear = true;
+      for (let file = Math.min(...files); file <= Math.max(...files); file++) {
+        if (file !== col && file !== c && board[row][file]) clear = false;
+      }
+      if (clear) result.push({ rook: [row, c], kingTo, rookTo });
+    }
   }
-  return null;
+  return result;
+}
+
+/** A castle is requested by moving the king onto its rook, or two or more squares towards it. */
+function castleFor(board: Board, from: Square, to: Square): Castle | null {
+  return castles(board, ...from).find(castle => (castle.rook[0] === to[0] && castle.rook[1] === to[1]) ||
+    (castle.kingTo[0] === to[0] && castle.kingTo[1] === to[1] && Math.abs(to[1] - from[1]) >= 2)) ?? null;
+}
+
+function castledBoard(board: Board, from: Square, castle: Castle): Board {
+  const next = board.map(rank => rank.slice());
+  const king = next[from[0]][from[1]], rook = next[castle.rook[0]][castle.rook[1]];
+  next[from[0]][from[1]] = null;
+  next[castle.rook[0]][castle.rook[1]] = null;
+  next[castle.kingTo[0]][castle.kingTo[1]] = king;
+  next[castle.rookTo[0]][castle.rookTo[1]] = rook;
+  return next;
 }
 
 export function moves(board: Board, row: number, col: number): Square[] {
   const result = ordinaryMoves(board, row, col);
-  for (const dc of [-2, 2]) {
-    const to: Square = [row, col + dc];
-    if (castleRook(board, [row, col], to)) result.push(to);
+  const add = (square: Square) => {
+    if (!result.some(([r, c]) => r === square[0] && c === square[1])) result.push(square);
+  };
+  for (const castle of castles(board, row, col)) {
+    if (Math.abs(castle.kingTo[1] - col) >= 2) add(castle.kingTo);
+    add(castle.rook);
   }
   return result;
 }
@@ -138,20 +203,21 @@ export function inCheck(board: Board, side: Side): boolean {
 function keepsKingSafe(board: Board, from: Square, to: Square): boolean {
   const piece = board[from[0]][from[1]];
   if (!piece || board[to[0]][to[1]]?.type === 'king') return false;
-  const rookFrom = castleRook(board, from, to);
-  if (rookFrom) {
+  const castle = castleFor(board, from, to);
+  if (castle) {
     if (inCheck(board, piece.side)) return false;
-    const transit = board.map(rank => rank.slice());
-    transit[from[0]][from[1] + Math.sign(to[1] - from[1])] = piece;
-    transit[from[0]][from[1]] = null;
-    if (inCheck(transit, piece.side)) return false;
+    const direction = Math.sign(castle.kingTo[1] - from[1]);
+    for (let c = from[1] + direction; c !== castle.kingTo[1]; c += direction) {
+      const transit = board.map(rank => rank.slice());
+      transit[from[0]][from[1]] = null;
+      transit[castle.rook[0]][castle.rook[1]] = null;
+      transit[from[0]][c] = piece;
+      if (inCheck(transit, piece.side)) return false;
+    }
+    return !inCheck(castledBoard(board, from, castle), piece.side);
   }
   const next = board.map(rank => rank.slice());
   if (piece.type === 'pawn' && from[1] !== to[1] && !next[to[0]][to[1]]) next[from[0]][to[1]] = null;
-  if (rookFrom) {
-    next[from[0]][from[1] + Math.sign(to[1] - from[1])] = next[rookFrom[0]][rookFrom[1]];
-    next[rookFrom[0]][rookFrom[1]] = null;
-  }
   next[to[0]][to[1]] = piece;
   next[from[0]][from[1]] = null;
   return !inCheck(next, piece.side);
@@ -168,18 +234,20 @@ export type AppliedMove = {
 /**
  * Apply an already resolved destination in place, or return null without changing
  * the board if it is no longer legal. Call once per completed chess move.
+ * For castling, `to` in the result is the king's final square.
  * Promotion and turn counters remain the caller's responsibility.
  */
 export function applyResolvedMove(board: Board, from: Square, to: Square): AppliedMove | null {
   if (!inside(board, ...from) || !inside(board, ...to) ||
       !legalMoves(board, ...from).some(([r, c]) => r === to[0] && c === to[1])) return null;
   const piece = board[from[0]][from[1]]!;
-  const rookFrom = castleRook(board, from, to);
+  const castle = castleFor(board, from, to);
+  const kingTo: Square = castle ? [...castle.kingTo] : [...to];
   const captureSquare: Square = piece.type === 'pawn' && from[1] !== to[1] && !board[to[0]][to[1]]
     ? [from[0], to[1]] : [...to];
-  const victim = board[captureSquare[0]][captureSquare[1]];
+  const victim = castle ? null : board[captureSquare[0]][captureSquare[1]];
   const capture = victim ? { piece: victim, square: captureSquare } : null;
-  const rook = rookFrom ? { from: rookFrom, to: [from[0], from[1] + Math.sign(to[1] - from[1])] as Square } : null;
+  const rook = castle ? { from: [...castle.rook] as Square, to: [...castle.rookTo] as Square } : null;
   for (let r = 0; r < board.length; r++) for (let c = 0; c < board.length; c++) {
     const occupant = board[r][c];
     if (occupant?.enPassantVulnerable) {
@@ -201,8 +269,8 @@ export function applyResolvedMove(board: Board, from: Square, to: Square): Appli
     board[rook.from[0]][rook.from[1]] = null;
     board[rook.to[0]][rook.to[1]] = movedRook;
   }
-  board[to[0]][to[1]] = moved;
-  return { piece: moved, from: [...from], to: [...to], capture, rook };
+  board[kingTo[0]][kingTo[1]] = moved;
+  return { piece: moved, from: [...from], to: kingTo, capture, rook };
 }
 
 export function legalMoves(board: Board, row: number, col: number): Square[] {

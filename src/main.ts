@@ -55,6 +55,7 @@ const inviteLink = element<HTMLInputElement>('#invite-link');
 const inviteFeedback = element<HTMLElement>('#invite-feedback');
 const intervalOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="power-interval"]')];
 const fogOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="fog-of-war"]')];
+const variantOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="variant"]')];
 const setupStart = element<HTMLButtonElement>('#setup-start');
 const powerReview = element<HTMLButtonElement>('#power-review');
 const banConfirm = element<HTMLButtonElement>('#ban-confirm');
@@ -236,7 +237,7 @@ function updatePowerControls() {
   powerResume.hidden = stage?.mode !== 'review';
   targetPrompt.hidden = !targeting;
   powerActivation.hidden = !previewing;
-  for (const option of [...intervalOptions, ...fogOptions]) option.disabled = pending;
+  for (const option of [...intervalOptions, ...fogOptions, ...variantOptions]) option.disabled = pending;
   setupStart.textContent = pending && stage?.kind === 'setup' ? 'Saving settings…' : 'Save settings';
   setPowerButtonPending(setupStart, pending);
   setText(element('#setup-error'), stage?.kind === 'setup' ? error : '');
@@ -486,7 +487,7 @@ function renderPregame(view: PlayerView) {
     ? `You’re ${sideName(view.side)}. ${view.joined ? 'Your opponent has joined.' : 'You can save settings before your opponent joins.'}`
     : !view.joined ? 'Settings saved. The ban draft starts when your opponent joins.'
     : view.phase === 'setup' ? `You’re ${sideName(view.side)}. The ban draft follows game setup.`
-    : `You’re ${sideName(view.side)}. White moves first after both bans.`);
+    : `You’re ${sideName(view.side)}.${view.variant === 'chess960' ? ' Fischer Random start.' : ''} White moves first after both bans.`);
 }
 
 function render() {
@@ -560,7 +561,7 @@ function render() {
       square.setAttribute('aria-selected', String(isSelected));
       square.setAttribute('aria-disabled', String(phase === 'target' ? !isPowerTarget : !canDrag && !isMove));
       const occupant = piece && !hiddenPiece ? `${piece.side} ${piece.type}` : hidden ? 'covered by fog' : isAttackTarget ? 'unseen threatened piece' : 'empty';
-      square.setAttribute('aria-label', `${squareName(size, r, c)}, ${occupant}${isMove ? `, possible move${hiddenPiece ? ', outcome unknown in fog' : ''}` : ''}${isPowerTarget ? ', power target' : ''}${underThreat ? ', under threat from an unseen opponent' : ''}${threatensHidden ? ', threatening an unseen piece' : ''}${isAttackTarget && hidden ? ', contains an unseen threatened piece' : ''}${checkedKing ? ', in check' : ''}`);
+      square.setAttribute('aria-label', `${squareName(size, r, c)}, ${occupant}${isMove ? `, possible move${hiddenPiece ? ', outcome unknown in fog' : piece?.side === remote.side ? ', castle with this rook' : ''}` : ''}${isPowerTarget ? ', power target' : ''}${underThreat ? ', under threat from an unseen opponent' : ''}${threatensHidden ? ', threatening an unseen piece' : ''}${isAttackTarget && hidden ? ', contains an unseen threatened piece' : ''}${checkedKing ? ', in check' : ''}`);
       if (piece && !hiddenPiece) square.innerHTML = sprite(piece);
       if (isMove) square.insertAdjacentHTML('beforeend', `<span class="${piece && !hiddenPiece ? 'capture-ring' : 'move-dot'}" aria-hidden="true"></span>`);
       if (underThreat) square.insertAdjacentHTML('beforeend', '<span class="threat-marker" aria-hidden="true" title="Under threat from an unseen opponent">!</span>');
@@ -916,7 +917,8 @@ setupPanel.addEventListener('submit', event => {
   if (powerStage?.kind !== 'setup') return;
   const choice = intervalOptions.find(option => option.checked);
   const fog = fogOptions.find(option => option.checked);
-  if (choice && fog) void submitPowerAction({ type: 'setup', interval: Number(choice.value), fogOfWar: fog.value === 'on' });
+  const variant = variantOptions.find(option => option.checked)?.value === 'chess960' ? 'chess960' : 'standard';
+  if (choice && fog) void submitPowerAction({ type: 'setup', interval: Number(choice.value), fogOfWar: fog.value === 'on', variant });
 });
 banConfirm.addEventListener('click', () => {
   if (powerStage?.kind !== 'ban' || powerStage.mode !== 'dialog' || !powerStage.ban) return;

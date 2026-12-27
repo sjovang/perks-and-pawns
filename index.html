@@ -80,6 +80,16 @@
               <label><input type="radio" name="fog-of-war" value="off"><span>Off</span></label>
             </div>
           </div>
+          <div class="setup-row">
+            <div class="setup-label">
+              <strong id="variant-label">Starting position</strong>
+              <span id="variant-hint">Fischer Random shuffles the back rank under Chess960 rules</span>
+            </div>
+            <div class="setup-options setup-options-text" role="radiogroup" aria-labelledby="variant-label" aria-describedby="variant-hint">
+              <label><input type="radio" name="variant" value="standard" checked><span>Standard</span></label>
+              <label><input type="radio" name="variant" value="chess960"><span>Fischer Random</span></label>
+            </div>
+          </div>
           <p id="setup-error" role="status"></p>
           <button type="submit" class="power-confirm" id="setup-start">Save settings</button>
         </form>
