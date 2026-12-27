@@ -5,7 +5,7 @@ The beta runs in one resource group in Sweden Central (`swedencentral`):
 | Resource | Beta setting |
 |---|---|
 | Azure Container Apps (workload profiles environment, Consumption profile) | Web app: 0.25 vCPU / 0.5 GiB, exactly one replica, external HTTPS ingress, multiple-revision mode. Jobs: manual `migrate`, hourly `cleanup`. |
-| Azure Database for PostgreSQL Flexible Server | PostgreSQL 16, Burstable `Standard_B1ms`, 32 GiB, private access only (delegated subnet and private DNS), TLS required, 7-day point-in-time backups, delete lock. |
+| Azure Database for PostgreSQL Flexible Server | PostgreSQL 16, Burstable `Standard_B1ms`, 32 GiB, private access only (delegated subnet and private DNS), TLS required, 7-day point-in-time backups. |
 | Azure Container Registry | Basic. Images are pulled by a user-assigned managed identity; the admin user is disabled. |
 | Azure Key Vault | Database passwords, read by the managed identity. |
 | Log Analytics | 30-day retention with a 0.3 GB daily cap. |
@@ -62,7 +62,7 @@ Run **Deploy beta** from the Actions tab on `main`.
 
 On the first release the web app is created only after migrations have run, and there is no previous revision to switch from.
 
-The subscription stack uses `detachAll` and no deny assignments. During the foundation phase, existing app and job resources are temporarily detached from stack management and are reattached in the workload phase; they are not deleted. If a release stops between phases, inspect the stack and rerun the release. A standard deployment what-if does not show stack detachments. The database delete lock remains in place independently of stack management.
+The subscription stack uses `detachAll` and no deny assignments. During the foundation phase, existing app and job resources are temporarily detached from stack management and are reattached in the workload phase; they are not deleted. If a release stops between phases, inspect the stack and rerun the release. A standard deployment what-if does not show stack detachments.
 
 Migrations must stay backward compatible with the previous release, because the previous revision keeps serving while they run. They are never reversed automatically.
 
@@ -80,7 +80,7 @@ Point-in-time restore covers the last 7 days (configurable up to 35). Finished g
 
 - **Restore** into a new server and verify it before switching anything: `az postgres flexible-server restore -g <rg> -n <new-server> --source-server <server> --restore-time <UTC time>`. Do not restore over the live server.
 - **Export** finished games from inside the virtual network (for example a one-off Container Apps job running `pg_dump --table=games --table=game_events`).
-- The server has a `CanNotDelete` lock. Remove it deliberately (`az lock delete`) only when decommissioning, after exporting.
+- The beta does not deploy a PostgreSQL delete lock; add deletion protection before production. An existing lock is not removed by the stack. Export retained history before decommissioning the server.
 
 ## Database schema
 

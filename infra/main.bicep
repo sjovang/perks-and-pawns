@@ -196,13 +196,6 @@ resource requireTls 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@20
   dependsOn: [database]
 }
 
-// Finished games are retained indefinitely, so protect the server from accidental deletion. Remove the lock deliberately to decommission.
-resource postgresLock 'Microsoft.Authorization/locks@2020-05-01' = {
-  scope: postgres
-  name: 'retain-game-history'
-  properties: { level: 'CanNotDelete', notes: 'Holds retained game history. Export or restore before removing.' }
-}
-
 resource environment 'Microsoft.App/managedEnvironments@2024-03-01' = {
   name: 'cae-${appName}'
   location: location
