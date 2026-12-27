@@ -32,6 +32,10 @@ param appDbUser string = 'game_app'
 @secure()
 param appDbPassword string
 
+@secure()
+@description('Password for the feedback review page. Empty disables review.')
+param feedbackAdminPassword string = ''
+
 param postgresSku string = 'Standard_B1ms'
 param postgresStorageGb int = 32
 
@@ -141,6 +145,12 @@ resource appPasswordSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   properties: { value: appDbPassword }
 }
 
+resource feedbackPasswordSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (!empty(feedbackAdminPassword)) {
+  parent: vault
+  name: 'feedback-admin-password'
+  properties: { value: feedbackAdminPassword }
+}
+
 resource acrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: registry
   name: guid(registry.id, identity.id, roles.acrPull)
@@ -240,7 +250,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployWorkloads && d
         traffic: [{ latestRevision: true, weight: 100 }]
       }
       registries: registries
-      secrets: [appSecret]
+      secrets: concat([appSecret], empty(feedbackAdminPassword) ? [] : [{ name: 'feedback-admin-password', keyVaultUrl: feedbackPasswordSecret!.properties.secretUri, identity: identity.id }])
     }
     template: {
       containers: [
@@ -253,7 +263,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployWorkloads && d
             { name: 'PGPASSWORD', secretRef: 'pg-app-password' }
             { name: 'DB_POOL_MAX', value: '8' }
             { name: 'TRUST_PROXY', value: 'true' }
-          ])
+          ], empty(feedbackAdminPassword) ? [] : [{ name: 'FEEDBACK_ADMIN_PASSWORD', secretRef: 'feedback-admin-password' }])
           probes: [
             { type: 'Liveness', httpGet: { path: '/healthz', port: 3000 }, periodSeconds: 15, failureThreshold: 3 }
             { type: 'Readiness', httpGet: { path: '/readyz', port: 3000 }, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3 }

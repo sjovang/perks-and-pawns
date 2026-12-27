@@ -61,6 +61,18 @@ export class GameStore {
     await this.pool.query('INSERT INTO feedback (id, message) VALUES ($1, $2)', [randomUUID(), message]);
   }
 
+  async listFeedback(): Promise<{ id: string; message: string; created_at: Date }[]> {
+    const result = await this.pool.query<{ id: string; message: string; created_at: Date }>(
+      'SELECT id, message, created_at FROM feedback ORDER BY created_at ASC, id ASC',
+    );
+    return result.rows;
+  }
+
+  async discardFeedback(id: string): Promise<boolean> {
+    const result = await this.pool.query('DELETE FROM feedback WHERE id = $1', [id]);
+    return result.rowCount === 1;
+  }
+
   private async transaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     try {
