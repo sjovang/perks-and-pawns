@@ -136,6 +136,13 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
     if (req.headers.origin && req.headers.origin !== auth!.publicUrl.origin) throw new HttpError(403, 'Cross-origin requests are not allowed.');
   }
 
+  /** The requester's account once it has a username, for linking game seats; undefined when sign-in is disabled. */
+  const signedInUser = accounts && auth ? async (req: IncomingMessage): Promise<string | null> => {
+    const token = readCookies(req).get(sessionCookie);
+    const account = token ? await accounts.find(token) : null;
+    return account?.username ? account.id : null;
+  } : undefined;
+
   /** Account endpoints. Returns false when the path is not an account endpoint. */
   async function authRoute(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     if (!accounts || !auth) return false;
@@ -272,20 +279,21 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
     }
     if (url.pathname === '/api/rooms' && req.method === 'POST') {
       if (!limiter.allow(clientKey(req, trustProxy))) return json(res, 429, { error: 'Too many new games. Try again later.' });
-      return json(res, 201, await store.create());
+      return json(res, 201, await store.create(await signedInUser?.(req) ?? null));
     }
     const match = /^\/api\/rooms\/([A-Za-z0-9_-]{1,64})(?:\/(join|action))?$/.exec(url.pathname);
     if (match) {
       const [, id, operation] = match;
       if (operation === 'join' && req.method === 'POST') {
         if (!limiter.allow(clientKey(req, trustProxy))) return json(res, 429, { error: 'Too many attempts. Try again later.' });
-        return json(res, 200, await store.join(id));
+        return json(res, 200, await store.join(id, await signedInUser?.(req) ?? null));
       }
       const token = req.headers.authorization?.replace(/^Bearer /, '');
       if (!token) return json(res, 401, { error: 'Your player session is not valid.' });
-      if (!operation && req.method === 'GET') return json(res, 200, await store.view(id, token));
+      if (!operation && req.method === 'GET') return json(res, 200, await store.view(id, token, signedInUser && (() => signedInUser(req))));
       if (operation === 'action' && req.method === 'POST') {
-        return json(res, 200, await store.act(id, token, parseAction(await readBody(req))));
+        const action = parseAction(await readBody(req));
+        return json(res, 200, await store.act(id, token, action, await signedInUser?.(req)));
       }
       return json(res, 405, { error: 'Method not allowed.' });
     }

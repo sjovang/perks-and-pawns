@@ -517,17 +517,60 @@ function renderRoomStatus(view: PlayerView) {
 
   for (const side of ['white', 'black'] as const) {
     const own = side === view.side;
-    setText(element(`#${side}-seat`), `${sideName(side)}${own ? ' · You' : ''}`);
+    const player = view.players[side];
+    renderSeat(side, player?.username, own);
+    const rating = element<HTMLElement>(`#${side}-rating`);
+    const ratingText = player ? String(player.rating) : '';
+    if (rating.dataset.value !== ratingText) {
+      rating.dataset.value = ratingText;
+      rating.replaceChildren(...(player ? [Object.assign(document.createElement('span'), { className: 'sr-only', textContent: 'Rating ' }), ratingText] : []));
+    }
     const indicator = element<HTMLElement>(`#${side}-indicator`);
-    const active = view.joined && view.phase === 'playing' && view.turn === side;
+    // The perk choice belongs to the same turn as the regular move that follows it.
+    const active = view.joined && (view.phase === 'playing' || view.phase === 'choice') && view.turn === side;
     const checked = active && own && view.checked;
     const offline = !own && view.joined && !view.online && view.phase !== 'over';
-    indicator.classList.toggle('active', active && !offline);
+    const card = indicator.closest<HTMLElement>('.player')!;
+    card.classList.toggle('is-turn', active && !offline);
+    card.classList.toggle('in-check', checked);
     indicator.classList.toggle('in-check', checked);
+    // The corner frame shows whose turn it is; screen readers still hear it.
+    indicator.classList.toggle('sr-only', active && !offline && !checked);
     setText(indicator, !own && !view.joined ? 'Seat open' : offline ? 'Disconnected' : checked ? 'In check' : active ? 'To move' : '');
+    element<HTMLElement>(`#${side}-status`).hidden = !player && !indicator.textContent;
   }
 
   game.dataset.joined = String(view.joined);
+}
+
+/** Shows a signed-in player's username, or the side name for a guest. Usernames are only ever set as text. */
+function renderSeat(side: Side, username: string | undefined, own: boolean) {
+  const seat = element<HTMLElement>(`#${side}-seat`);
+  const key = JSON.stringify([username, own]);
+  if (seat.dataset.key === key) return;
+  seat.dataset.key = key;
+  const parts: Node[] = [Object.assign(document.createElement('span'), { className: 'player-name', textContent: username ?? sideName(side) })];
+  if (username) parts.unshift(Object.assign(document.createElement('span'), { className: 'sr-only', textContent: `${sideName(side)}: ` }));
+  if (own) parts.push(Object.assign(document.createElement('span'), { className: 'sr-only', textContent: ', you' }));
+  seat.replaceChildren(...parts);
+  titleTruncatedNames();
+}
+
+/** Clipped usernames show their full value on hover. */
+function titleTruncatedNames() {
+  for (const name of document.querySelectorAll<HTMLElement>('.player-name')) {
+    if (name.scrollWidth > name.clientWidth) name.title = name.textContent ?? '';
+    else name.removeAttribute('title');
+  }
+}
+new ResizeObserver(titleTruncatedNames).observe(element('.players'));
+
+function ratingNotice(view: PlayerView): string {
+  const { white, black } = view.players;
+  if (!view.joined || (!white && !black)) return '';
+  if (view.rated) return 'Rated game. Ratings update when it ends.';
+  return white && black ? 'Unrated game. Both seats belong to the same profile.'
+    : 'Unrated game. Both players must be signed in before the board opens.';
 }
 
 function renderPregame(view: PlayerView) {
@@ -543,6 +586,7 @@ function renderPregame(view: PlayerView) {
     : !view.joined ? 'Settings saved. The ban draft starts when your opponent joins.'
     : view.phase === 'setup' ? `You’re ${sideName(view.side)}. The ban draft follows game setup.`
     : `You’re ${sideName(view.side)}.${view.variant === 'chess960' ? ' Fischer Random start.' : ''} White moves first after both bans.`);
+  setText(element('#pregame-rating'), ratingNotice(view));
 }
 
 function render() {

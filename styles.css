@@ -63,19 +63,47 @@ main { padding: 28px 20px 56px; }
 .room-notices [hidden], .room-status [hidden], .room-tools [hidden], .room-recovery[hidden], .room-recovery [hidden] { display: none; }
 h2, p { margin: 0; }
 .players { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: #665159; border: 1px solid #665159; }
-.player { min-width: 0; min-height: 52px; padding: 7px 10px; display: flex; align-items: center; gap: 9px; background: #efe0c9; color: #40364a; }
-.player-black { background: #302830; color: var(--ink); }
+.player { position: relative; min-width: 0; min-height: 52px; padding: 7px 10px; display: flex; align-items: center; gap: 9px; background: #efe0c9; color: #40364a; --turn-mark: #a2532f; transition: background-color 160ms steps(2); }
+.player-black { background: #302830; color: var(--ink); --turn-mark: #eab48e; }
+/* The player to move is framed by pixel corner brackets, like a retro game's selection cursor. */
+.player::after {
+  content: ""; position: absolute; inset: 4px; pointer-events: none; visibility: hidden;
+  --arm: linear-gradient(var(--turn-mark) 0 0);
+  background:
+    var(--arm) top left / 10px 2px, var(--arm) top left / 2px 10px,
+    var(--arm) top right / 10px 2px, var(--arm) top right / 2px 10px,
+    var(--arm) bottom left / 10px 2px, var(--arm) bottom left / 2px 10px,
+    var(--arm) bottom right / 10px 2px, var(--arm) bottom right / 2px 10px;
+  background-repeat: no-repeat;
+}
+.player.is-turn { background: #f8eedb; }
+.player-black.is-turn { background: #3d3039; }
+.player.is-turn::after { visibility: visible; animation: turn-frame 210ms steps(3, end) both; }
+.player.in-check { --turn-mark: #9b3429; }
+.player-black.in-check { --turn-mark: #ffb39d; }
+@keyframes turn-frame {
+  from { inset: -3px; opacity: 0; }
+  to { inset: 4px; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .player { transition: none; }
+  .player.is-turn::after { animation: none; }
+}
 .player-avatar { flex: 0 0 32px; width: 32px; height: 32px; display: grid; place-items: center; background: #bb8b6d; }
 .player-avatar svg { width: 23px; height: 23px; }
 .dark-avatar { color: #40364a; }
 .light-avatar { color: #fff3da; }
 .player-details { flex: 1; min-width: 0; }
-.player-details strong { display: block; font-size: 15px; }
-.player-indicator { color: #665159; font-size: 12px; line-height: 1.25; }
+.player-details strong { display: flex; align-items: baseline; font-size: 15px; white-space: nowrap; }
+.player-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.player-status { color: #665159; font-size: 12px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.player-black .player-status { color: var(--muted); }
+.player-rating { font: 500 12px var(--mono); }
+.player-rating:not(:empty) + .player-indicator:not(:empty, .sr-only)::before { content: " · "; color: #665159; font-weight: 400; }
+.player-black .player-rating:not(:empty) + .player-indicator:not(:empty, .sr-only)::before { color: var(--muted); }
+.player-indicator { color: #665159; }
 .player-indicator:empty { display: none; }
-.player-indicator.active { color: #6b3824; font-weight: 700; }
 .player-black .player-indicator { color: var(--muted); }
-.player-black .player-indicator.active { color: #ffcfad; }
 .player-indicator.in-check { color: #9b3429; font-weight: 700; }
 .player-black .player-indicator.in-check { color: #ffb39d; }
 
@@ -301,6 +329,8 @@ h2, p { margin: 0; }
 .pregame:has(.power-dialog[open]) { width: min(100%, 1000px); }
 .pregame h1 { margin: 0; font-size: clamp(25px, 5vw, 36px); letter-spacing: -.03em; }
 #pregame-detail { margin-top: 6px; color: var(--muted); line-height: 1.5; }
+#pregame-rating { margin-top: 4px; color: var(--muted); line-height: 1.5; }
+#pregame-rating:empty { display: none; }
 .room-invite { padding-bottom: 16px; margin-bottom: 20px; border-bottom: 1px solid #765e62; }
 .room-invite label { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 700; color: #ffddbc; }
 .room-invite .invite-controls { max-width: 580px; }

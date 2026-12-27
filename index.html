@@ -61,6 +61,7 @@
         <div role="status" aria-atomic="true">
           <h1 id="pregame-title" tabindex="-1">Game setup</h1>
           <p id="pregame-detail"></p>
+          <p id="pregame-rating"></p>
         </div>
         <form id="game-setup" hidden>
           <div class="setup-row">
@@ -125,7 +126,7 @@
             </div>
             <div class="player-details">
               <strong id="white-seat">White</strong>
-              <p class="player-indicator" id="white-indicator"></p>
+              <p class="player-status" id="white-status"><span class="player-rating" id="white-rating"></span> <span class="player-indicator" id="white-indicator"></span></p>
             </div>
           </div>
           <div class="player player-black" role="group" aria-labelledby="black-seat">
@@ -134,7 +135,7 @@
             </div>
             <div class="player-details">
               <strong id="black-seat">Black</strong>
-              <p class="player-indicator" id="black-indicator"></p>
+              <p class="player-status" id="black-status"><span class="player-rating" id="black-rating"></span> <span class="player-indicator" id="black-indicator"></span></p>
             </div>
           </div>
         </div>
@@ -349,6 +350,10 @@
         <h3>Draws</h3>
         <p>After your third perk, you can offer a draw on your turn. Your opponent must accept or decline. You can claim a draw earlier for threefold repetition or the 50-move rule, including by declaring a move without playing it. Review the board to claim before choosing a perk.</p>
         <p>Five repetitions or 75 moves each without a pawn move or capture end the game automatically, unless the last move checkmates. Capturing a Decoy, Super Sub and Field Promotion reset the count. Stalemate and positions where neither side could ever mate are draws.</p>
+      </section>
+      <section>
+        <h3>Ratings</h3>
+        <p>A game is rated when both players are signed in as the board opens and each makes at least one move. Everyone starts at 1500, and ratings change after each game using FIDE’s Elo formula. Unfinished games that expire aren’t rated.</p>
       </section>
     </div>
   </dialog>
