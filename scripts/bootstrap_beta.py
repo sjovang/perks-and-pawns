@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Configure the Azure and GitHub prerequisites for the beta workflow."""
+"""Configure Azure and GitHub prerequisites for a deployment environment."""
 
 import argparse
 import getpass
@@ -9,6 +9,7 @@ import string
 import subprocess
 import sys
 from uuid import UUID
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -27,8 +28,11 @@ class Inputs(BaseModel):
 
     subscription: UUID
     repo: str = Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+    environment: Literal["beta", "production"] = "beta"
     resource_group: str = Field(min_length=1, max_length=90, pattern=r"^[A-Za-z0-9_.()\-]+$")
     app_registration_name: str = Field(min_length=1, max_length=120)
+    custom_domain: str | None = None
+    custom_domain_certificate_id: str | None = None
     client_id: UUID | None = None
     reviewer: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]+$")
     allow_unreviewed: bool = False
@@ -40,6 +44,8 @@ class Inputs(BaseModel):
             raise ValueError("specify either --reviewer or --allow-unreviewed")
         if self.resource_group.endswith("."):
             raise ValueError("resource group name must not end with a period")
+        if bool(self.custom_domain) != bool(self.custom_domain_certificate_id):
+            raise ValueError("--custom-domain and --custom-domain-certificate-id must be supplied together")
         return self
 
 
@@ -81,8 +87,9 @@ def github_pages(path, key):
 
 def ensure_environment(config):
     base = f"repos/{config.repo}/environments"
+    environment = config.environment
     environments = github_pages(f"{base}?per_page=100", "environments")
-    existing = next((e for e in environments if e["name"] == "beta"), None)
+    existing = next((e for e in environments if e["name"] == environment), None)
     reviewer_id = github("GET", f"users/{config.reviewer}")["id"] if config.reviewer else None
     if existing is None:
         body = {"deployment_branch_policy": {
@@ -90,13 +97,13 @@ def ensure_environment(config):
         }}
         if reviewer_id is not None:
             body["reviewers"] = [{"type": "User", "id": reviewer_id}]
-        github("PUT", f"{base}/beta", body)
-        existing = github("GET", f"{base}/beta")
-        print("Created beta environment.")
+        github("PUT", f"{base}/{environment}", body)
+        existing = github("GET", f"{base}/{environment}")
+        print(f"Created {environment} environment.")
 
     policy = existing.get("deployment_branch_policy") or {}
     if policy.get("protected_branches") or not policy.get("custom_branch_policies"):
-        raise BootstrapError("Existing beta environment must use custom deployment branch policies; no settings were overwritten.")
+        raise BootstrapError(f"Existing {environment} environment must use custom deployment branch policies; no settings were overwritten.")
     reviewers = [
         reviewer["reviewer"]["id"]
         for rule in existing.get("protection_rules", [])
@@ -104,17 +111,17 @@ def ensure_environment(config):
         for reviewer in rule.get("reviewers", [])
     ]
     if reviewer_id is not None and reviewer_id not in reviewers:
-        raise BootstrapError("The beta environment does not require the requested reviewer. Configure it in GitHub and retry.")
+        raise BootstrapError(f"The {environment} environment does not require the requested reviewer. Configure it in GitHub and retry.")
     if reviewer_id is None and not reviewers:
-        print("Warning: beta deployment has no required reviewer.", file=sys.stderr)
+        print(f"Warning: {environment} deployment has no required reviewer.", file=sys.stderr)
 
     branches = github_pages(
-        f"{base}/beta/deployment-branch-policies?per_page=100", "branch_policies"
+        f"{base}/{environment}/deployment-branch-policies?per_page=100", "branch_policies"
     )
     if any(item["name"] != "main" or item.get("type", "branch") != "branch" for item in branches):
-        raise BootstrapError("The beta environment has other deployment branch policies; inspect them before retrying.")
+        raise BootstrapError(f"The {environment} environment has other deployment branch policies; inspect them before retrying.")
     if not branches:
-        github("POST", f"{base}/beta/deployment-branch-policies", {"name": "main", "type": "branch"})
+        github("POST", f"{base}/{environment}/deployment-branch-policies", {"name": "main", "type": "branch"})
 
 
 def ensure_app(config):
@@ -153,10 +160,10 @@ def oidc_subject_prefix(repo):
     return prefix
 
 
-def ensure_federation(app_id, repo, prefix):
+def ensure_federation(app_id, repo, prefix, environment="beta"):
     credentials = az("ad", "app", "federated-credential", "list", "--id", app_id)
     changes = []
-    for name, context in (("github-main", "ref:refs/heads/main"), ("github-beta", "environment:beta")):
+    for name, context in (("github-main", "ref:refs/heads/main"), (f"github-{environment}", f"environment:{environment}")):
         subject = f"{prefix}:{context}"
         expected = {"name": name, "issuer": ISSUER, "subject": subject, "audiences": [AUDIENCE]}
         existing = next((credential for credential in credentials if credential["name"] == name), None)
@@ -201,24 +208,52 @@ def ensure_roles(config, principal):
                "--scope", scope, "--subscription", str(config.subscription))
 
 
+def ensure_isolated_target(config):
+    repo_variables = {v["name"]: v["value"] for v in json.loads(
+        command("gh", "variable", "list", "--repo", config.repo, "--json", "name,value")
+    )}
+    other = "production" if config.environment == "beta" else "beta"
+    environments = github_pages(f"repos/{config.repo}/environments?per_page=100", "environments")
+    other_variables = {}
+    if any(environment["name"] == other for environment in environments):
+        other_variables = {v["name"]: v["value"] for v in json.loads(
+            command("gh", "variable", "list", "--repo", config.repo, "--env", other, "--json", "name,value")
+        )}
+    group_key = "AZURE_RESOURCE_GROUP" if other == "beta" else "AZURE_PRODUCTION_RESOURCE_GROUP"
+    other_group = other_variables.get(group_key, repo_variables.get(group_key))
+    other_subscription = other_variables.get("AZURE_SUBSCRIPTION_ID", repo_variables.get("AZURE_SUBSCRIPTION_ID"))
+    if other_group and other_subscription and other_group.lower() == config.resource_group.lower() and other_subscription.lower() == str(config.subscription).lower():
+        raise BootstrapError(f"The {other} environment already targets this resource group and subscription; choose a separate resource group.")
+
+    if config.environment == "beta":
+        expected = {"AZURE_SUBSCRIPTION_ID": str(config.subscription), "AZURE_RESOURCE_GROUP": config.resource_group}
+        for name, value in expected.items():
+            if name in repo_variables and repo_variables[name].lower() != value.lower():
+                raise BootstrapError(f"Repository variable {name} has a different value. Review it before retrying.")
+
+
 def ensure_github_values(config, app_id, tenant):
     variables = {v["name"]: v["value"] for v in json.loads(
-        command("gh", "variable", "list", "--repo", config.repo, "--json", "name,value")
+        command("gh", "variable", "list", "--repo", config.repo, "--env", config.environment, "--json", "name,value")
     )}
     expected = {
         "AZURE_CLIENT_ID": app_id, "AZURE_TENANT_ID": tenant,
         "AZURE_SUBSCRIPTION_ID": str(config.subscription),
-        "AZURE_RESOURCE_GROUP": config.resource_group,
+        ("AZURE_RESOURCE_GROUP" if config.environment == "beta" else "AZURE_PRODUCTION_RESOURCE_GROUP"): config.resource_group,
     }
+    if config.custom_domain:
+        prefix = "PRODUCTION_" if config.environment == "production" else ""
+        expected[f"{prefix}CUSTOM_DOMAIN"] = config.custom_domain
+        expected[f"{prefix}CUSTOM_DOMAIN_CERTIFICATE_ID"] = config.custom_domain_certificate_id
     for name, value in expected.items():
         if name in variables and variables[name] != value:
-            raise BootstrapError(f"Repository variable {name} already has a different value. Review it before retrying.")
+            raise BootstrapError(f"Environment variable {name} already has a different value. Review it before retrying.")
     for name, value in expected.items():
         if name not in variables:
-            command("gh", "variable", "set", name, "--repo", config.repo, input_text=value)
+            command("gh", "variable", "set", name, "--repo", config.repo, "--env", config.environment, input_text=value)
 
     secrets = json.loads(command("gh", "secret", "list", "--repo", config.repo,
-                                 "--env", "beta", "--json", "name"))
+                                 "--env", config.environment, "--json", "name"))
     existing = {secret["name"] for secret in secrets}
     for name in ("POSTGRES_ADMIN_PASSWORD", "APP_DB_PASSWORD"):
         if name in existing:
@@ -228,7 +263,7 @@ def ensure_github_values(config, app_id, tenant):
         classes = (string.ascii_lowercase, string.ascii_uppercase, string.digits, string.punctuation)
         if not 16 <= len(password) <= 128 or sum(any(c in group for c in password) for group in classes) < 3 or password != confirmation:
             raise BootstrapError(f"{name} must be 16-128 characters, use at least three character classes, and match the confirmation.")
-        command("gh", "secret", "set", name, "--repo", config.repo, "--env", "beta",
+        command("gh", "secret", "set", name, "--repo", config.repo, "--env", config.environment,
                 input_text=password)
 
 
@@ -240,20 +275,21 @@ def bootstrap(config):
         raise BootstrapError(f"Azure CLI active tenant differs from the subscription tenant. Run az login --tenant {account['tenantId']} and retry.")
     command("gh", "api", f"repos/{config.repo}")
     subject_prefix = oidc_subject_prefix(config.repo)
-    print(f"Target: {config.repo}, subscription {subscription}, tenant {account['tenantId']}.")
+    print(f"Target: {config.repo}, environment {config.environment}, resource group {config.resource_group}, subscription {subscription}, tenant {account['tenantId']}.")
     print("This grants Contributor, Role Based Access Control Administrator and AcrPush over the entire subscription.")
     print("Existing bootstrap-managed legacy GitHub federated credentials may be updated to match the repository's OIDC subject.")
     if not config.yes and input("Type yes to continue: ").strip() != "yes":
         raise BootstrapError("Cancelled; no changes made.")
+    ensure_isolated_target(config)
     ensure_environment(config)
     app = ensure_app(config)
     app_id = app["appId"]
-    ensure_federation(app_id, config.repo, subject_prefix)
+    ensure_federation(app_id, config.repo, subject_prefix, config.environment)
     ensure_roles(config, ensure_principal(app_id))
     for provider in PROVIDERS:
         az("provider", "register", "--namespace", provider, "--subscription", subscription)
     ensure_github_values(config, app_id, account["tenantId"])
-    print("Beta prerequisites configured. Provider registration can take several minutes.")
+    print(f"{config.environment} prerequisites configured. Provider registration can take several minutes.")
 
 
 def default_subscription():
@@ -283,6 +319,11 @@ def default_repo():
 
 def resolve_inputs(args):
     values = vars(args).copy()
+    environment = values.get("environment", "beta")
+    if values["resource_group"] is None:
+        values["resource_group"] = f"rg-perks-and-pawns-{environment}-neu"
+    if values["app_registration_name"] is None:
+        values["app_registration_name"] = f"perks-and-pawns-{environment}-github"
     if values["subscription"] is None:
         values["subscription"] = default_subscription()
     if values["repo"] is None:
@@ -304,12 +345,13 @@ def resolve_inputs(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--environment", choices=("beta", "production"), default="beta")
     parser.add_argument("--subscription", help="Azure subscription ID (default: active Azure CLI subscription)")
     parser.add_argument("--repo", help="GitHub owner/repository (default: origin Git remote)")
-    parser.add_argument("--resource-group", default="rg-perks-and-pawns-beta-neu",
-                        help="Resource group name (default: rg-perks-and-pawns-beta-neu)")
-    parser.add_argument("--app-registration-name", default="perks-and-pawns-beta-github",
-                        help="Entra app name (default: perks-and-pawns-beta-github)")
+    parser.add_argument("--resource-group", help="Resource group name (default: rg-perks-and-pawns-<environment>-neu)")
+    parser.add_argument("--app-registration-name", help="Entra app name (default: perks-and-pawns-<environment>-github)")
+    parser.add_argument("--custom-domain", help="Optional custom hostname, paired with --custom-domain-certificate-id")
+    parser.add_argument("--custom-domain-certificate-id", help="Container Apps environment certificate resource ID")
     parser.add_argument("--client-id", help="Reuse a verified existing Entra application")
     parser.add_argument("--reviewer", help="GitHub username to require as deployment reviewer")
     parser.add_argument("--allow-unreviewed", action="store_true", help="Explicitly allow an environment without a reviewer")
