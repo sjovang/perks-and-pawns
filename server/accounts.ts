@@ -51,9 +51,9 @@ export class AccountStore {
     }
   }
 
-  async find(token: string): Promise<Account | null> {
-    const { rows } = await this.pool.query<Account>(
-      `SELECT u.id, u.username FROM user_sessions s JOIN users u ON u.id = s.user_id
+  async find(token: string): Promise<(Account & { rating: number }) | null> {
+    const { rows } = await this.pool.query<Account & { rating: number }>(
+      `SELECT u.id, u.username, u.rating FROM user_sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = $1 AND s.expires_at > now()`,
       [digest(token)],
     );

@@ -216,6 +216,7 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
       ]);
       return send(200, {
         username: account.username,
+        rating: account.rating,
         ...(first ? { record: first[0], active: first[1].games, moreActive: first[1].more } : {}),
         games: page.games,
         next: page.next && encodeCursor(page.next),

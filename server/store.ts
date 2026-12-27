@@ -56,11 +56,11 @@ export type HistoryCursor = { startedAt: string; id: string };
 export const HISTORY_PAGE_SIZE = 25;
 export const ACTIVE_GAMES_LIMIT = 50;
 /**
- * GET /api/profile. The first page also carries `record` and `active` (most recently played first, at most ACTIVE_GAMES_LIMIT;
+ * GET /api/profile, including the player's current rating. The first page also carries `record` and `active` (most recently played first, at most ACTIVE_GAMES_LIMIT;
  * `moreActive` says whether some were left out). `games` holds finished games only; `next` is the opaque position of the following page.
  */
 export type ProfileResponse = {
-  username: string | null; record?: PlayerRecord; active?: ActiveGame[]; moreActive?: boolean; games: FinishedGame[]; next: string | null;
+  username: string | null; rating: number; record?: PlayerRecord; active?: ActiveGame[]; moreActive?: boolean; games: FinishedGame[]; next: string | null;
 };
 
 type HistoryEvent = Extract<MatchEvent, { type: 'setup' | 'move' | 'power' }>;
