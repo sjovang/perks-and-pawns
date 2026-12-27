@@ -27,6 +27,8 @@
       <div class="topbar-actions">
         <button type="button" class="text-button" id="feedback-button">Send feedback</button>
         <button type="button" class="text-button" id="help-button">How to play</button>
+        <span id="sign-in-links" class="sign-in-links"></span>
+        <button type="button" class="text-button profile-button" id="profile-button" aria-haspopup="dialog" hidden></button>
       </div>
     </header>
 
@@ -37,6 +39,7 @@
         <button type="button" class="power-confirm" id="create-game">Create a game</button>
       </section>
       <div id="room-notices" class="room-notices">
+        <p id="auth-notice" class="connection-status" role="status"></p>
         <p id="connection-status" class="connection-status" role="status"></p>
         <div id="room-recovery" class="room-recovery" hidden>
           <p id="recovery-message" role="status"></p>
@@ -255,6 +258,46 @@
     <div class="power-actions">
       <form method="dialog"><button class="text-button" autofocus>Keep playing</button></form>
       <button type="button" class="power-confirm" id="confirm-concede">Concede match</button>
+    </div>
+  </dialog>
+  <dialog id="username-dialog" class="info-dialog" aria-labelledby="username-title">
+    <h2 id="username-title">Choose your username</h2>
+    <form id="username-form" class="feedback-form" novalidate>
+      <p>This is the only detail we ask for. Pick a name that isn’t your real name or an email address.</p>
+      <label for="username-input">Username</label>
+      <input id="username-input" name="username" type="text" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="username-hint username-status" autofocus required>
+      <p id="username-hint" class="feedback-hint">6–32 letters, numbers, underscores or hyphens. It must be unique, and you can’t change it later.</p>
+      <p id="username-status" class="form-status" role="status" aria-live="polite"></p>
+      <div class="power-actions">
+        <button type="button" class="text-button" id="username-sign-out">Sign out</button>
+        <button type="submit" class="power-confirm" id="username-submit">Save username</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="profile-dialog" class="info-dialog" aria-labelledby="profile-title">
+    <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
+    <h2 id="profile-title">Your profile</h2>
+    <div class="profile-body">
+      <div id="profile-main">
+        <dl class="profile-fields">
+          <dt>Username</dt>
+          <dd id="profile-username"></dd>
+        </dl>
+        <p class="feedback-hint">We store only your username and the ID your sign-in provider gives us. We don’t store your name, email or avatar.</p>
+        <p id="profile-status" class="form-status" role="status" aria-live="polite"></p>
+        <div class="power-actions">
+          <button type="button" class="text-button" id="profile-sign-out">Sign out</button>
+          <button type="button" class="text-button" id="profile-delete">Delete account</button>
+        </div>
+      </div>
+      <div id="profile-delete-confirm" class="profile-delete" role="group" aria-labelledby="profile-delete-title" hidden>
+        <h3 id="profile-delete-title">Delete your account?</h3>
+        <p>This permanently removes your username and your sign-in link. You can sign in again later to start a new profile.</p>
+        <div class="power-actions">
+          <button type="button" class="text-button" id="profile-delete-cancel">Keep account</button>
+          <button type="button" class="power-confirm" id="profile-delete-confirm-button">Delete account</button>
+        </div>
+      </div>
     </div>
   </dialog>
   <dialog id="feedback-dialog" class="info-dialog" aria-labelledby="feedback-title">

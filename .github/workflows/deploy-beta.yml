@@ -32,6 +32,7 @@ jobs:
       RESOURCE_GROUP: ${{ inputs.environment == 'production' && vars.AZURE_PRODUCTION_RESOURCE_GROUP || inputs.environment == 'beta' && vars.AZURE_RESOURCE_GROUP || '' }}
       APP_NAME: ${{ vars.APP_NAME || 'perks-and-pawns' }}
       ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
+      DISCORD_CLIENT_ID: ${{ vars.DISCORD_CLIENT_ID }}
       CUSTOM_DOMAIN: ${{ inputs.environment == 'production' && vars.PRODUCTION_CUSTOM_DOMAIN || inputs.environment == 'beta' && vars.CUSTOM_DOMAIN || '' }}
       CUSTOM_DOMAIN_CERTIFICATE_ID: ${{ inputs.environment == 'production' && vars.PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID || inputs.environment == 'beta' && vars.CUSTOM_DOMAIN_CERTIFICATE_ID || '' }}
       DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
@@ -60,6 +61,7 @@ jobs:
           az deployment sub what-if --location "$LOCATION" -f infra/stack.bicep \
             -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" environmentName="$DEPLOY_ENVIRONMENT" deployWorkloads=false \
                postgresAdminPassword='PreviewOnly-NotARealPassword1!' appDbPassword='PreviewOnly-NotARealPassword2!' \
+               discordClientId="$DISCORD_CLIENT_ID" discordClientSecret='PreviewOnly-NotARealSecret' \
                customDomain="$CUSTOM_DOMAIN" customDomainCertificateId="$CUSTOM_DOMAIN_CERTIFICATE_ID" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)"
 
@@ -71,6 +73,7 @@ jobs:
       RESOURCE_GROUP: ${{ inputs.environment == 'production' && vars.AZURE_PRODUCTION_RESOURCE_GROUP || inputs.environment == 'beta' && vars.AZURE_RESOURCE_GROUP || '' }}
       APP_NAME: ${{ vars.APP_NAME || 'perks-and-pawns' }}
       ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
+      DISCORD_CLIENT_ID: ${{ vars.DISCORD_CLIENT_ID }}
       CUSTOM_DOMAIN: ${{ inputs.environment == 'production' && vars.PRODUCTION_CUSTOM_DOMAIN || inputs.environment == 'beta' && vars.CUSTOM_DOMAIN || '' }}
       CUSTOM_DOMAIN_CERTIFICATE_ID: ${{ inputs.environment == 'production' && vars.PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID || inputs.environment == 'beta' && vars.CUSTOM_DOMAIN_CERTIFICATE_ID || '' }}
       DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
@@ -101,11 +104,13 @@ jobs:
           POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
           APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
           FEEDBACK_ADMIN_PASSWORD: ${{ secrets.FEEDBACK_ADMIN_PASSWORD }}
+          DISCORD_CLIENT_SECRET: ${{ secrets.DISCORD_CLIENT_SECRET }}
         run: |
           out=$(az stack sub create --name "$STACK_NAME" --location "$LOCATION" -f infra/stack.bicep \
             --action-on-unmanage detachAll --deny-settings-mode none --yes \
             -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" environmentName="$DEPLOY_ENVIRONMENT" deployWorkloads=false \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
+               discordClientId="$DISCORD_CLIENT_ID" discordClientSecret="$DISCORD_CLIENT_SECRET" \
                customDomain="$CUSTOM_DOMAIN" customDomainCertificateId="$CUSTOM_DOMAIN_CERTIFICATE_ID" \
                feedbackAdminPassword="$FEEDBACK_ADMIN_PASSWORD" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" \
@@ -131,6 +136,7 @@ jobs:
           POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
           APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
           FEEDBACK_ADMIN_PASSWORD: ${{ secrets.FEEDBACK_ADMIN_PASSWORD }}
+          DISCORD_CLIENT_SECRET: ${{ secrets.DISCORD_CLIENT_SECRET }}
           IMAGE: ${{ steps.foundation.outputs.login_server }}/${{ env.APP_NAME }}@${{ steps.image.outputs.digest }}
         run: |
           current=$(az containerapp show -g "$RESOURCE_GROUP" -n "ca-$APP_NAME" --query 'properties.template.containers[0].image' -o tsv 2>/dev/null || true)
@@ -143,6 +149,7 @@ jobs:
             --action-on-unmanage detachAll --deny-settings-mode none --yes \
             -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" environmentName="$DEPLOY_ENVIRONMENT" deployWorkloads=true deployApp="$deploy_app" image="$IMAGE" appImage="${current:-$IMAGE}" \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
+               discordClientId="$DISCORD_CLIENT_ID" discordClientSecret="$DISCORD_CLIENT_SECRET" \
                customDomain="$CUSTOM_DOMAIN" customDomainCertificateId="$CUSTOM_DOMAIN_CERTIFICATE_ID" \
                feedbackAdminPassword="$FEEDBACK_ADMIN_PASSWORD" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" \
@@ -170,12 +177,14 @@ jobs:
           POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
           APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
           FEEDBACK_ADMIN_PASSWORD: ${{ secrets.FEEDBACK_ADMIN_PASSWORD }}
+          DISCORD_CLIENT_SECRET: ${{ secrets.DISCORD_CLIENT_SECRET }}
           IMAGE: ${{ steps.workloads.outputs.image }}
         run: |
           az stack sub create --name "$STACK_NAME" --location "$LOCATION" -f infra/stack.bicep \
             --action-on-unmanage detachAll --deny-settings-mode none --yes \
             -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" environmentName="$DEPLOY_ENVIRONMENT" deployWorkloads=true deployApp=true image="$IMAGE" appImage="$IMAGE" \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
+               discordClientId="$DISCORD_CLIENT_ID" discordClientSecret="$DISCORD_CLIENT_SECRET" \
                customDomain="$CUSTOM_DOMAIN" customDomainCertificateId="$CUSTOM_DOMAIN_CERTIFICATE_ID" \
                feedbackAdminPassword="$FEEDBACK_ADMIN_PASSWORD" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" -o none

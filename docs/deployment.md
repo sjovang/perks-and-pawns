@@ -7,7 +7,7 @@ Each environment runs in its own resource group in North Europe (`northeurope`).
 | Azure Container Apps (workload profiles environment, Consumption profile) | Web app: 0.25 vCPU / 0.5 GiB, exactly one replica, external HTTPS ingress, multiple-revision mode. Jobs: manual `migrate`, hourly `cleanup`. |
 | Azure Database for PostgreSQL Flexible Server | PostgreSQL 16, Burstable `Standard_B1ms`, 32 GiB, private access only (delegated subnet and private DNS), TLS required, 7-day point-in-time backups. |
 | Azure Container Registry | Basic. Images are pulled by a user-assigned managed identity; the admin user is disabled. |
-| Azure Key Vault | Database passwords, read by the managed identity. |
+| Azure Key Vault | Database passwords and, when enabled, the Discord client secret, read by the managed identity. |
 | Log Analytics | 30-day retention with a 0.3 GB daily cap. |
 | Budget and alerts (optional) | USD 50 monthly budget (50%, 80% actual; 100% forecast) and a PostgreSQL storage alert, sent to `ALERT_EMAIL`. |
 
@@ -61,6 +61,16 @@ The template manages the app's custom hostname bindings: an empty domain removes
 
 The beta was first attempted in Sweden Central, where PostgreSQL Burstable capacity was unavailable. A resource group cannot change region, and Key Vault and registry names stay reserved after deletion, so North Europe uses a new resource group (`rg-perks-and-pawns-beta-neu`) and a new stack (`perks-and-pawns-beta-neu`). Set `AZURE_RESOURCE_GROUP` to the new group. The earlier stack `perks-and-pawns-beta` and its group `rg-perks-and-pawns-beta` hold no database or game data; remove them with `az stack sub delete --name perks-and-pawns-beta --action-on-unmanage deleteAll`. Key Vault keeps the deleted vault for 30 days.
 
+### Discord sign-in (optional)
+
+Sign-in is off until both a client ID and secret are configured for an environment; a deployment without them still serves games.
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application and copy its client ID and client secret. Under **OAuth2 > Redirects**, add `https://<host>/api/auth/discord/callback`, where `<host>` is the environment's custom domain, or otherwise its Container Apps address (`https://ca-<appName>.<environment default domain>`, printed in the **Deploy** summary). One Discord application can list the redirect URIs of both environments.
+2. Add the environment variable `DISCORD_CLIENT_ID` and the environment secret `DISCORD_CLIENT_SECRET` to `beta`, `production` or both, then run **Deploy** for that environment. The secret is stored in Key Vault as `discord-client-secret` and surfaced to the web app as `DISCORD_CLIENT_SECRET`. The app also receives `DISCORD_CLIENT_ID` and `PUBLIC_URL`, which the template sets from the custom domain when there is one. Only the `openid` scope is requested.
+3. To rotate the secret, create a new one in the Developer Portal, update the GitHub secret, run **Deploy** and restart the app revision (`az containerapp revision restart`) so it reads the new value. Changing the custom domain changes the redirect URI, so register the new one first.
+
+Sign-in cookies are marked `Secure` and use the `__Host-` prefix because `PUBLIC_URL` is HTTPS.
+
 ## Releasing
 
 Run **Deploy** from the Actions tab on `main` and select `beta` or `production`. When required reviewers are configured, both the preview and deployment jobs require approval; review the preview before approving deployment.
@@ -85,7 +95,7 @@ Migrations must stay backward compatible with the previous release, because the 
 - **Logs:** Container Apps console logs are in the Log Analytics workspace (`ContainerAppConsoleLogs_CL`). The server never logs seat tokens, invite URLs or board state.
 - **Rotate database passwords:** update the appropriate environment's GitHub secrets and run **Deploy** for that environment; the migrate job resets the runtime role password and Key Vault receives the new values. Restart the app revision afterwards (`az containerapp revision restart`) so it reads the new secret. Changing the administrator password is applied by the Bicep deployment.
 - **Feedback review:** update the `FEEDBACK_ADMIN_PASSWORD` secret for the target environment and run **Deploy** to enable or rotate access. The password is stored in Key Vault and served only over HTTPS. Discarding a message permanently deletes it.
-- **Cleanup:** the hourly `cleanup` job deletes unfinished games inactive for 24 hours and seat credentials for finished games inactive for 24 hours. Finished games and their events are never deleted by the application.
+- **Cleanup:** the hourly `cleanup` job deletes unfinished games inactive for 24 hours, seat credentials for finished games inactive for 24 hours, expired sign-in sessions, and accounts that never chose a username within 24 hours. Finished games and their events are never deleted by the application.
 - **Scaling:** keep one replica until load is measured. Games are safe to share across replicas, but room-creation rate limits are per replica.
 
 ## Backups, restore and retained history
@@ -99,3 +109,5 @@ Point-in-time restore covers the last 7 days (configurable up to 35). Finished g
 ## Database schema
 
 `games` holds the current versioned JSON snapshot of each game, its revision, status and result. `game_seats` holds a SHA-256 digest of each player's seat token and when it was last used. `game_events` is the ordered history of each game (created, joined, setup, bans, power offers and uses, moves, result). Every accepted action locks its game row and commits the snapshot and its events in one transaction, so concurrent requests cannot overwrite each other. `feedback` stores submitted messages and their creation times separately; the application role can insert, read and delete feedback. Feedback is not removed by the game cleanup job.
+
+Accounts hold the minimum needed to recognize a returning player. `users` has a random ID, the chosen username (unique regardless of case; empty until chosen) and a creation time. `user_identities` links an identity provider and its opaque subject identifier (Discord's user ID) to a user; no name, email, avatar or token from the provider is stored. `user_sessions` holds a SHA-256 digest of each sign-in session token and its expiry. Deleting a user cascades to its identities and sessions.

@@ -3,6 +3,10 @@ import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import { GameStore, HttpError } from './store';
+import { AccountStore, SESSION_TTL_SECONDS } from './accounts';
+import { OidcClient, OidcError, type AuthConfig } from './oidc';
+import { isValidUsername, USERNAME_RULES } from '../src/username';
+import { isUsernameAllowed } from './username-policy';
 import { feedbackPage } from './feedback';
 import type { MatchAction } from '../src/online-match';
 import { isPromotion, type MoveInput, type Square } from '../src/game';
@@ -13,10 +17,31 @@ const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
 };
+const gameIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
 
-function json(res: ServerResponse, status: number, body: unknown) {
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...securityHeaders });
+function json(res: ServerResponse, status: number, body: unknown, cookies: string[] = []) {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...(cookies.length ? { 'Set-Cookie': cookies } : {}), ...securityHeaders });
   res.end(JSON.stringify(body));
+}
+
+function redirect(res: ServerResponse, location: string, cookies: string[] = []) {
+  res.writeHead(302, { Location: location, 'Cache-Control': 'no-store', ...(cookies.length ? { 'Set-Cookie': cookies } : {}), ...securityHeaders });
+  res.end();
+}
+
+function readCookies(req: IncomingMessage): Map<string, string> {
+  const jar = new Map<string, string>();
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const separator = part.indexOf('=');
+    const name = part.slice(0, separator).trim();
+    if (separator > 0 && !jar.has(name)) jar.set(name, part.slice(separator + 1).trim());
+  }
+  return jar;
+}
+
+/** Cookie values are URL-safe tokens, so they need no escaping. */
+function setCookie(name: string, value: string, options: { maxAge: number; path?: string; secure: boolean }): string {
+  return `${name}=${value}; Path=${options.path ?? '/'}; Max-Age=${options.maxAge}; HttpOnly; SameSite=Lax${options.secure ? '; Secure' : ''}`;
 }
 
 async function readBody(req: IncomingMessage): Promise<unknown> {
@@ -79,19 +104,120 @@ function clientKey(req: IncomingMessage, trustProxy: boolean): string {
   return forwarded || req.socket.remoteAddress || 'unknown';
 }
 
-export type AppOptions = { staticRoot?: string; trustProxy?: boolean; limiter?: RateLimiter; feedbackLimiter?: RateLimiter; feedbackAuthLimiter?: RateLimiter; feedbackPassword?: string; isShuttingDown?: () => boolean };
+export type AppOptions = {
+  staticRoot?: string; trustProxy?: boolean; limiter?: RateLimiter; feedbackLimiter?: RateLimiter; feedbackAuthLimiter?: RateLimiter; feedbackPassword?: string;
+  authLimiter?: RateLimiter; isShuttingDown?: () => boolean; accounts?: AccountStore; auth?: AuthConfig;
+};
 
 export function createHandler(store: GameStore, options: AppOptions = {}) {
   const root = resolve(options.staticRoot ?? 'dist');
   const limiter = options.limiter ?? new RateLimiter(Number(process.env.ROOM_RATE_LIMIT || 30), 10 * 60 * 1000);
   const feedbackLimiter = options.feedbackLimiter ?? new RateLimiter(5, 10 * 60 * 1000);
+  const authLimiter = options.authLimiter ?? new RateLimiter(Number(process.env.AUTH_RATE_LIMIT || 60), 10 * 60 * 1000);
   const feedbackAuthLimiter = options.feedbackAuthLimiter ?? new RateLimiter(10, 10 * 60 * 1000);
   const feedbackPassword = options.feedbackPassword ?? process.env.FEEDBACK_ADMIN_PASSWORD;
   const trustProxy = options.trustProxy ?? process.env.TRUST_PROXY === 'true';
+  const { accounts, auth } = options;
+  const secure = auth?.publicUrl.protocol === 'https:';
+  // The __Host- prefix pins the session cookie to this exact host over HTTPS; it cannot be used over plain-HTTP development.
+  const sessionCookie = secure ? '__Host-pp_session' : 'pp_session';
+  const clients = new Map((auth?.providers ?? []).map(provider => [provider.id, new OidcClient(provider, `${auth!.publicUrl.origin}/api/auth/${provider.id}/callback`)]));
+  const loginCookies = { login: 'pp_login', game: 'pp_login_game' };
+  const authCookiePath = '/api/auth';
+
+  const clearSession = () => setCookie(sessionCookie, '', { maxAge: 0, secure });
+  const home = (game?: string, signin?: string) => {
+    const query = new URLSearchParams({ ...(game ? { game } : {}), ...(signin ? { signin } : {}) }).toString();
+    return query ? `/?${query}` : '/';
+  };
+
+  /** Mutating account requests must come from this site. SameSite=Lax cookies already block cross-site sends; this is defense in depth. */
+  function requireSameOrigin(req: IncomingMessage) {
+    if (req.headers.origin && req.headers.origin !== auth!.publicUrl.origin) throw new HttpError(403, 'Cross-origin requests are not allowed.');
+  }
+
+  /** Account endpoints. Returns false when the path is not an account endpoint. */
+  async function authRoute(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+    if (!accounts || !auth) return false;
+    const send = (status: number, body: unknown, cookies?: string[]) => { json(res, status, body, cookies); return true; };
+    const go = (location: string, cookies?: string[]) => { redirect(res, location, cookies); return true; };
+    const describe = (error: unknown) => error instanceof OidcError ? error.message : error instanceof Error ? error.name : 'unknown error';
+    const cookies = readCookies(req);
+    const token = cookies.get(sessionCookie);
+    const flow = /^\/api\/auth\/([a-z0-9-]{1,32})\/(login|callback)$/.exec(url.pathname);
+    if (flow) {
+      const client = clients.get(flow[1]);
+      if (!client) return false;
+      if (req.method !== 'GET') return send(405, { error: 'Method not allowed.' });
+      if (flow[2] === 'login') {
+        if (!authLimiter.allow(clientKey(req, trustProxy))) return go(home(undefined, 'throttled'));
+        const requested = url.searchParams.get('game');
+        const game = requested && gameIdPattern.test(requested) ? requested : '';
+        try {
+          const started = await client.begin();
+          return go(started.url, [
+            setCookie(loginCookies.login, started.cookie, { maxAge: 600, path: authCookiePath, secure }),
+            setCookie(loginCookies.game, game, { maxAge: game ? 600 : 0, path: authCookiePath, secure }),
+          ]);
+        } catch (error) {
+          console.error(`Sign-in could not start: ${describe(error)}`);
+          return go(home(undefined, 'failed'));
+        }
+      }
+      const returned = cookies.get(loginCookies.game);
+      const game = returned && gameIdPattern.test(returned) ? returned : undefined;
+      const spent = [
+        setCookie(loginCookies.login, '', { maxAge: 0, path: authCookiePath, secure }),
+        setCookie(loginCookies.game, '', { maxAge: 0, path: authCookiePath, secure }),
+      ];
+      if (!authLimiter.allow(clientKey(req, trustProxy))) return go(home(game, 'throttled'), spent);
+      try {
+        const subject = await client.complete(url.searchParams, cookies.get(loginCookies.login));
+        const session = await accounts.signIn(client.provider.id, subject);
+        if (token) await accounts.signOut(token);
+        return go(home(game), [...spent, setCookie(sessionCookie, session.token, { maxAge: SESSION_TTL_SECONDS, secure })]);
+      } catch (error) {
+        const denied = error instanceof OidcError && error.denied;
+        if (!denied) console.error(`Sign-in failed: ${describe(error)}`);
+        return go(home(game, denied ? 'cancelled' : 'failed'), spent);
+      }
+    }
+    if (url.pathname === '/api/auth/session') {
+      if (req.method !== 'GET') return send(405, { error: 'Method not allowed.' });
+      const account = token ? await accounts.find(token) : null;
+      const providers = auth.providers.map(({ id, name }) => ({ id, name }));
+      return send(200, { providers, user: account ? { username: account.username } : null }, token && !account ? [clearSession()] : []);
+    }
+    if (url.pathname === '/api/auth/username') {
+      if (req.method !== 'POST') return send(405, { error: 'Method not allowed.' });
+      requireSameOrigin(req);
+      if (!token) throw new HttpError(401, 'Sign in to continue.');
+      if (!authLimiter.allow(clientKey(req, trustProxy))) return send(429, { error: 'Too many attempts. Try again later.' });
+      const username = (await readBody(req) as { username?: unknown } | null)?.username;
+      if (!isValidUsername(username)) throw new HttpError(400, USERNAME_RULES);
+      if (!isUsernameAllowed(username)) throw new HttpError(422, 'That username isn’t available. Try a different one.');
+      const account = await accounts.setUsername(token, username);
+      return send(200, { user: { username: account.username } });
+    }
+    if (url.pathname === '/api/auth/logout') {
+      if (req.method !== 'POST') return send(405, { error: 'Method not allowed.' });
+      requireSameOrigin(req);
+      if (token) await accounts.signOut(token);
+      return send(200, { ok: true }, [clearSession()]);
+    }
+    if (url.pathname === '/api/auth/account') {
+      if (req.method !== 'DELETE') return send(405, { error: 'Method not allowed.' });
+      requireSameOrigin(req);
+      if (!token || !(await accounts.deleteAccount(token))) throw new HttpError(401, 'Sign in to continue.');
+      return send(200, { ok: true }, [clearSession()]);
+    }
+    return false;
+  }
 
   async function route(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url || '/', 'http://localhost');
     if (url.pathname === '/healthz') return json(res, 200, { status: 'ok' });
+    if (url.pathname.startsWith('/api/auth/') && (await authRoute(req, res, url))) return;
     if (url.pathname === '/readyz') {
       if (options.isShuttingDown?.()) return json(res, 503, { status: 'shutting down' });
       try {
