@@ -1,0 +1,7 @@
+[tasks.bootstrap-beta]
+description = "Configure Azure and GitHub prerequisites for beta deployment"
+run = "uv run --project scripts python scripts/bootstrap_beta.py"
+
+[tasks.test-bootstrap]
+description = "Run beta bootstrap tests"
+run = "uv run --project scripts python -m unittest discover -s scripts/tests"

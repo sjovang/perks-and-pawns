@@ -19,9 +19,9 @@ const urlFor = (user?: { name: string; password: string }) => {
 type Instance = { url: string; pool: pg.Pool; server: Server };
 const instances: Instance[] = [];
 
-async function startInstance(options: { limiter?: RateLimiter; user?: { name: string; password: string } } = {}): Promise<Instance> {
+async function startInstance(options: { limiter?: RateLimiter; feedbackLimiter?: RateLimiter; user?: { name: string; password: string } } = {}): Promise<Instance> {
   const pool = createPool({ connectionString: urlFor(options.user), max: 4 });
-  const handler = createHandler(new GameStore(pool), { staticRoot: 'dist', limiter: options.limiter });
+  const handler = createHandler(new GameStore(pool), { staticRoot: 'dist', limiter: options.limiter, feedbackLimiter: options.feedbackLimiter });
   const server = createServer((req, res) => void handler(req, res));
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const instance = { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, pool, server };
@@ -68,7 +68,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await call(before.url, '/healthz')).status).toBe(200);
     expect((await call(before.url, '/readyz')).status).toBe(503);
     const results = await Promise.all([migrate(db), migrate(db), migrate(db)]);
-    expect(results.flat()).toEqual([1]);
+    expect(results.flat()).toEqual([1, 2]);
     expect(await migrate(db)).toEqual([]);
     expect((await call(before.url, '/readyz')).status).toBe(200);
     await stopInstance(before);
@@ -83,10 +83,27 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(created.status).toBe(201);
     expect((await call(app.url, `/api/rooms/${created.body.id}`, { token: created.body.token })).status).toBe(200);
     const appPool = createPool({ connectionString: urlFor(user), max: 1 });
+    expect(await call(app.url, '/api/feedback', { method: 'POST', body: { message: 'A helpful suggestion.' } })).toEqual({ status: 201, body: { ok: true } });
+    await expect(appPool.query('SELECT * FROM feedback')).rejects.toThrow();
     await expect(appPool.query('CREATE TABLE intruder (id int)')).rejects.toThrow();
     await expect(appPool.query('DROP TABLE games')).rejects.toThrow();
     await appPool.end();
     await stopInstance(app);
+  });
+
+  it('stores feedback separately, validates messages, and limits submissions without limiting games', async () => {
+    const app = await startInstance({ feedbackLimiter: new RateLimiter(6, 60_000) });
+    const send = (body: unknown) => call(app.url, '/api/feedback', { method: 'POST', body });
+    expect((await send({})).status).toBe(400);
+    expect((await send({ message: 42 })).status).toBe(400);
+    expect((await send({ message: 'bad\0message' })).status).toBe(400);
+    expect((await send({ message: '   ' })).status).toBe(400);
+    expect((await send({ message: 'x'.repeat(2001) })).status).toBe(400);
+    expect(await send({ message: '  Great game!  ' })).toEqual({ status: 201, body: { ok: true } });
+    expect((await send({ message: 'Another idea' })).status).toBe(429);
+    expect((await call(app.url, '/api/rooms', { method: 'POST' })).status).toBe(201);
+    const rows = await db.query('SELECT message FROM feedback WHERE message = $1', ['Great game!']);
+    expect(rows.rows).toEqual([{ message: 'Great game!' }]);
   });
 
   it('shares games between servers and survives server replacement', async () => {

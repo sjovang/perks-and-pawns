@@ -62,6 +62,17 @@ export const migrations: { version: number; name: string; sql: string }[] = [
       );
     `,
   },
+  {
+    version: 2,
+    name: 'feedback',
+    sql: `
+      CREATE TABLE feedback (
+        id uuid PRIMARY KEY,
+        message text NOT NULL CHECK (char_length(message) BETWEEN 1 AND 2000),
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+    `,
+  },
 ];
 
 export const latestSchemaVersion = Math.max(...migrations.map(migration => migration.version));
@@ -107,6 +118,7 @@ export async function ensureAppRole(pool: pg.Pool, user: string, password: strin
     await client.query(`GRANT CONNECT ON DATABASE ${client.escapeIdentifier(database)} TO ${user}`);
     await client.query(`GRANT USAGE ON SCHEMA public TO ${user}`);
     await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ${appTables.join(', ')} TO ${user}`);
+    await client.query(`GRANT INSERT ON feedback TO ${user}`);
     await client.query(`GRANT SELECT ON schema_migrations TO ${user}`);
   } finally {
     client.release();

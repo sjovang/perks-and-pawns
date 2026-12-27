@@ -1,0 +1,170 @@
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import call, patch
+
+from pydantic import ValidationError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import bootstrap_beta as bootstrap
+
+
+SUBSCRIPTION = "11111111-1111-1111-1111-111111111111"
+CLIENT_ID = "22222222-2222-2222-2222-222222222222"
+
+
+def config(**kwargs):
+    return bootstrap.Inputs(
+        subscription=SUBSCRIPTION,
+        repo="owner/repo",
+        resource_group="rg-beta",
+        app_registration_name="beta-app",
+        **kwargs,
+    )
+
+
+class BootstrapTests(unittest.TestCase):
+    @patch.object(bootstrap, "command", return_value="")
+    def test_azure_commands_can_succeed_without_output(self, command):
+        self.assertIsNone(bootstrap.az("provider", "register", "--namespace", "Microsoft.App"))
+
+    def test_requires_an_explicit_review_policy_and_valid_repository(self):
+        with self.assertRaises(ValidationError):
+            config()
+        with self.assertRaises(ValidationError):
+            config(reviewer="alice", allow_unreviewed=True)
+        with self.assertRaises(ValidationError):
+            bootstrap.Inputs(subscription=SUBSCRIPTION, repo="owner/repo/extra",
+                             resource_group="rg-beta", app_registration_name="app",
+                             allow_unreviewed=True)
+
+    @patch.object(bootstrap, "az")
+    def test_federation_creates_both_exact_subjects_and_rejects_drift(self, az):
+        az.return_value = []
+        bootstrap.ensure_federation(CLIENT_ID, "owner/repo")
+        created = [json.loads(c.args[-1]) for c in az.call_args_list[1:]]
+        self.assertEqual([x["subject"] for x in created], [
+            "repo:owner/repo:ref:refs/heads/main", "repo:owner/repo:environment:beta"
+        ])
+        self.assertTrue(all(x["issuer"] == bootstrap.ISSUER and x["audiences"] == [bootstrap.AUDIENCE]
+                            for x in created))
+        az.reset_mock()
+        az.return_value = [{"name": "github-main", "issuer": "https://wrong"}]
+        with self.assertRaises(bootstrap.BootstrapError):
+            bootstrap.ensure_federation(CLIENT_ID, "owner/repo")
+        self.assertEqual(az.call_count, 1)
+
+    @patch.object(bootstrap, "az")
+    def test_subscription_roles_skip_existing_unconditional_assignments(self, az):
+        scope = f"/subscriptions/{SUBSCRIPTION}"
+        az.return_value = [{"roleDefinitionName": "Contributor", "scope": scope, "condition": None}]
+        bootstrap.ensure_roles(config(allow_unreviewed=True), "principal")
+        creates = [c.args for c in az.call_args_list if c.args[:3] == ("role", "assignment", "create")]
+        self.assertEqual(len(creates), 2)
+        self.assertTrue(all(scope in args for args in creates))
+        self.assertTrue(any("Role Based Access Control Administrator" in args for args in creates))
+        self.assertTrue(any("AcrPush" in args for args in creates))
+
+    @patch.object(bootstrap, "github")
+    @patch.object(bootstrap, "github_pages")
+    def test_environment_creates_main_policy_and_keeps_reviewer(self, pages, github):
+        pages.side_effect = [[], []]
+        github.side_effect = [
+            {"id": 123}, None,
+            {"deployment_branch_policy": {"custom_branch_policies": True, "protected_branches": False},
+             "protection_rules": [{"type": "required_reviewers",
+                                   "reviewers": [{"reviewer": {"id": 123}}]}]},
+            None,
+        ]
+        bootstrap.ensure_environment(config(reviewer="alice"))
+        self.assertIn(call("PUT", "repos/owner/repo/environments/beta", {
+            "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+            "reviewers": [{"type": "User", "id": 123}],
+        }), github.call_args_list)
+        self.assertIn(call("POST", "repos/owner/repo/environments/beta/deployment-branch-policies",
+                           {"name": "main", "type": "branch"}), github.call_args_list)
+
+    @patch.object(bootstrap, "github")
+    @patch.object(bootstrap, "github_pages")
+    def test_environment_rejects_other_branch_policies_without_mutating(self, pages, github):
+        pages.side_effect = [[{
+            "name": "beta",
+            "deployment_branch_policy": {"custom_branch_policies": True, "protected_branches": False},
+            "protection_rules": [],
+        }], [{"name": "*", "type": "branch"}]]
+        with self.assertRaises(bootstrap.BootstrapError):
+            bootstrap.ensure_environment(config(allow_unreviewed=True))
+        github.assert_not_called()
+
+    @patch.object(bootstrap, "command")
+    def test_existing_variable_conflicts_stop_before_writes(self, command):
+        command.return_value = json.dumps([{"name": "AZURE_CLIENT_ID", "value": "different"}])
+        with self.assertRaises(bootstrap.BootstrapError):
+            bootstrap.ensure_github_values(config(allow_unreviewed=True), CLIENT_ID, "tenant")
+        self.assertEqual(command.call_count, 1)
+
+    @patch.object(bootstrap.getpass, "getpass")
+    @patch.object(bootstrap, "command")
+    def test_secrets_are_sent_on_stdin_and_existing_secrets_preserved(self, command, getpass):
+        command.side_effect = [
+            "[]", "", "", "", "",
+            json.dumps([{"name": "APP_DB_PASSWORD"}]),
+            "",
+        ]
+        getpass.side_effect = ["LongPassword123!", "LongPassword123!"]
+        bootstrap.ensure_github_values(config(allow_unreviewed=True), CLIENT_ID, "tenant")
+        secret_call = command.call_args_list[-1]
+        self.assertEqual(secret_call.kwargs["input_text"], "LongPassword123!")
+        self.assertNotIn("LongPassword123!", secret_call.args)
+        self.assertIn("POSTGRES_ADMIN_PASSWORD", secret_call.args)
+
+    @patch.object(bootstrap, "az")
+    def test_existing_app_is_never_adopted_by_name(self, az):
+        az.return_value = [{"displayName": "beta-app", "appId": CLIENT_ID}]
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "--client-id"):
+            bootstrap.ensure_app(config(allow_unreviewed=True))
+        self.assertEqual(az.call_count, 1)
+
+    @patch.object(bootstrap, "command")
+    @patch.object(bootstrap, "az")
+    def test_mismatched_tenant_stops_before_mutation(self, az, command):
+        az.side_effect = [{"tenantId": "target"}, {"tenantId": "active"}]
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "az login --tenant"):
+            bootstrap.bootstrap(config(allow_unreviewed=True, yes=True))
+        command.assert_not_called()
+
+    @patch("builtins.input", return_value="no")
+    @patch.object(bootstrap, "ensure_environment")
+    @patch.object(bootstrap, "command")
+    @patch.object(bootstrap, "az", return_value={"tenantId": "tenant"})
+    def test_declined_confirmation_makes_no_changes(self, az, command, environment, user_input):
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "Cancelled"):
+            bootstrap.bootstrap(config(allow_unreviewed=True))
+        environment.assert_not_called()
+        self.assertTrue(all(c.args[:2] == ("account", "show") for c in az.call_args_list))
+
+    @patch.object(bootstrap, "ensure_github_values")
+    @patch.object(bootstrap, "ensure_roles")
+    @patch.object(bootstrap, "ensure_principal", return_value="principal")
+    @patch.object(bootstrap, "ensure_federation")
+    @patch.object(bootstrap, "ensure_app", return_value={"appId": CLIENT_ID})
+    @patch.object(bootstrap, "ensure_environment")
+    @patch.object(bootstrap, "command")
+    @patch.object(bootstrap, "az")
+    def test_bootstrap_orchestrates_all_prerequisites(self, az, command, environment, app,
+                                                     federation, principal, roles, values):
+        az.side_effect = [{"tenantId": "tenant"}, {"tenantId": "tenant"}] + [None] * len(bootstrap.PROVIDERS)
+        settings = config(allow_unreviewed=True, yes=True)
+        bootstrap.bootstrap(settings)
+        environment.assert_called_once_with(settings)
+        federation.assert_called_once_with(CLIENT_ID, "owner/repo")
+        roles.assert_called_once_with(settings, "principal")
+        values.assert_called_once_with(settings, CLIENT_ID, "tenant")
+        registrations = [c.args for c in az.call_args_list if c.args[:2] == ("provider", "register")]
+        self.assertEqual(len(registrations), len(bootstrap.PROVIDERS))
+        self.assertTrue(all(SUBSCRIPTION in args for args in registrations))
+
+
+if __name__ == "__main__":
+    unittest.main()
