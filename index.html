@@ -252,14 +252,20 @@
             <button type="button" class="text-button board-precision" id="board-precision" aria-controls="board-viewport" aria-pressed="false">Precision view</button>
             <p id="board-precision-hint" hidden>Scroll sideways or use arrow keys to see the rest.</p>
           </div>
-          <div class="board-viewport" id="board-viewport">
-            <div class="board-frame" id="board-frame">
-              <div class="board-files board-files-top" aria-hidden="true"></div>
-              <div class="board-ranks board-ranks-left" aria-hidden="true"></div>
-              <div id="board" class="board" role="grid" aria-label="Chess board" aria-description="Use the arrow keys to explore, and Space or Enter to select and move. You can also click a piece and destination or drag a piece."></div>
-              <div class="board-move-layer" id="board-move-layer" aria-hidden="true"></div>
-              <div class="board-ranks board-ranks-right" aria-hidden="true"></div>
-              <div class="board-files board-files-bottom" aria-hidden="true"></div>
+          <div class="board-stage">
+            <div class="board-viewport" id="board-viewport">
+                <div class="board-frame" id="board-frame">
+                  <div class="board-files board-files-top" aria-hidden="true"></div>
+                  <div class="board-ranks board-ranks-left" aria-hidden="true"></div>
+                  <div id="board" class="board" role="grid" aria-label="Chess board" aria-description="Use the arrow keys to explore, and Space or Enter to select and move. You can also click a piece and destination or drag a piece."></div>
+                  <div class="board-move-layer" id="board-move-layer" aria-hidden="true"></div>
+                  <div class="board-ranks board-ranks-right" aria-hidden="true"></div>
+                  <div class="board-files board-files-bottom" aria-hidden="true"></div>
+                </div>
+              <div class="board-reactions">
+                <div id="own-reaction" role="status"></div>
+                <div id="opponent-reaction" role="status"></div>
+              </div>
             </div>
           </div>
           <p class="board-move-feedback" id="board-move-feedback" role="status"></p>
@@ -276,19 +282,27 @@
           <button type="button" class="power-confirm" id="power-activate" aria-describedby="power-target-selection" disabled></button>
         </div>
 
-        <div id="match-actions" class="match-actions" aria-label="Match actions" role="group" hidden>
-          <span id="offer-control" class="offer-control" aria-describedby="offer-tip">
-            <button type="button" class="text-button" id="offer-draw" aria-describedby="offer-tip" disabled>
-              <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M2 4h12v2H2zm0 6h12v2H2z"/></svg>
-              Offer draw
-            </button>
-            <span role="tooltip" id="offer-tip"></span>
-          </span>
-          <button type="button" class="text-button" id="concede">
-            <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M2 1h7v2h5v7H8V8H4v7H2zm2 2v3h6v2h2V5H7V3z"/></svg>
-            Concede
-          </button>
-          <p id="draw-pending" role="status"></p>
+        <div id="match-toolbar" class="match-toolbar" hidden>
+          <div class="match-toolbar-grid">
+            <div id="reaction-buttons" class="reaction-buttons" role="group" aria-label="Send a reaction"></div>
+            <div id="match-actions" class="match-actions" aria-label="Match actions" role="group">
+              <span id="offer-control" class="offer-control" aria-describedby="offer-tip">
+                <button type="button" class="text-button" id="offer-draw" aria-describedby="offer-tip" disabled>
+                  <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M2 4h12v2H2zm0 6h12v2H2z"/></svg>
+                  Offer draw
+                </button>
+                <span role="tooltip" id="offer-tip"></span>
+              </span>
+              <button type="button" class="text-button" id="concede">
+                <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M2 1h7v2h5v7H8V8H4v7H2zm2 2v3h6v2h2V5H7V3z"/></svg>
+                Concede
+              </button>
+            </div>
+            <div class="reaction-status">
+              <span id="reaction-feedback" role="status"></span>
+            </div>
+            <p id="draw-pending" role="status"></p>
+          </div>
         </div>
 
         <section class="move-log" aria-labelledby="move-log-title">
