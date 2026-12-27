@@ -27,6 +27,8 @@ Games survive server restarts and redeployments. An unfinished game is deleted a
 
 `npm run build` type-checks and builds the client into `dist/` and the server into `dist-server/`. `npm run migrate` applies migrations (and, when `APP_DB_USER` and `APP_DB_PASSWORD` are set, creates or updates a least-privilege runtime role), then `npm start` serves the game. Configure the database with `DATABASE_URL` or the standard `PGHOST`, `PGUSER`, `PGPASSWORD` and `PGDATABASE` variables; TLS with certificate verification is required unless `DATABASE_SSL=disable`. Set `PORT` to choose the listening port and `TRUST_PROXY=true` behind a trusted reverse proxy. `/healthz` reports liveness and `/readyz` reports whether the database is reachable and migrated. `npm run cleanup` removes expired games and is scheduled hourly in Azure. The `Dockerfile` builds the same server as a non-root container image.
 
+Set `FEEDBACK_ADMIN_PASSWORD` to a strong, unique password to enable `/feedback`. Sign in with username `feedback` and that password to review messages oldest first and permanently discard unwanted submissions. The page is disabled when the variable is unset. Use HTTPS outside local development; HTTP Basic authentication sends credentials with each request.
+
 Click a movable piece and then a highlighted destination, or drag the piece there using a mouse or touch. You can select a different piece before making a move; invalid attempts or cancelled drops do not end your turn. Both input methods use the same move and fog rules. A piece with no legal moves cannot be selected, including a king with no safe destinations or a piece that cannot resolve check.
 
 With a keyboard, press Tab to enter the board, use the arrow keys to navigate in your view's orientation, and press Space or Enter to select a piece or move it to a highlighted square. Press Tab again to leave the board. The visible file and rank labels follow the board's orientation. On a narrow screen, the expanded board has an optional precision view with larger squares.
@@ -42,6 +44,10 @@ A gold `+` badge marks your piece attacking an unseen opponent, and a dashed gol
 Move dots show possible attempts based only on visible information; hidden pieces do not shorten the preview or get a capture ring. A rook, bishop, or queen attempting to move beyond an unseen opponent stops on that opponent's square and captures it. For example, a queen attempting to reach h4 through an unseen queen on g5 instead captures on g5. Pawns cannot capture forward: a blocked double advance stops after the first clear step. A player must actually move a piece to finish their turn. A blocked attempt with no progress does not count as a move or permit passing: the same player must make a legal move before the opponent can act.
 
 ## Match controls
+
+Capture shockwaves and sparks scale with the piece taken: pawn (1), knight or bishop (3), rook (5), and queen (9). Reduced-motion settings replace the burst with a brief square highlight.
+
+**Game sound** toggles short cues for moves, captures, and match results. The setting is saved in the current browser. Sound starts only after interacting with the page.
 
 During a match, **Concede** ends the game in your opponent's favor. You can **Offer draw** on your turn before moving. Your opponent must accept or decline before making their move; declining clears the offer and play continues. If an opponent disconnects, copy the game link from the player area and ask them to reopen it in the browser they joined from.
 

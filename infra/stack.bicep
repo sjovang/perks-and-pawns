@@ -21,6 +21,9 @@ param postgresAdminPassword string
 @secure()
 param appDbPassword string
 
+@secure()
+param feedbackAdminPassword string = ''
+
 resource betaResourceGroup 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   name: resourceGroupName
   location: location
@@ -41,6 +44,7 @@ module beta 'main.bicep' = {
     appImage: appImage
     postgresAdminPassword: postgresAdminPassword
     appDbPassword: appDbPassword
+    feedbackAdminPassword: feedbackAdminPassword
     alertEmail: alertEmail
     budgetStartDate: budgetStartDate
   }
