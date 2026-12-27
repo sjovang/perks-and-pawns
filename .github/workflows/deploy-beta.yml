@@ -1,32 +1,55 @@
-name: Deploy beta
+name: Deploy
 
-# Manual release of the protected main branch. The `beta` environment should require a reviewer
+# Manual release of the protected main branch. Each environment should require a reviewer
 # (Settings > Environments). Where required reviewers are unavailable for this repository plan,
 # restrict who can run this workflow instead; see docs/deployment.md.
 on:
   workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        default: beta
+        options:
+          - beta
+          - production
 
 permissions:
   contents: read
   id-token: write
 
 concurrency:
-  group: deploy-beta
+  group: deploy-${{ inputs.environment }}
   cancel-in-progress: false
-
-env:
-  RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
-  APP_NAME: ${{ vars.APP_NAME || 'perks-and-pawns' }}
-  ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
-  STACK_NAME: perks-and-pawns-beta-neu
-  LOCATION: northeurope
 
 jobs:
   preview:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    env:
+      RESOURCE_GROUP: ${{ inputs.environment == 'production' && vars.AZURE_PRODUCTION_RESOURCE_GROUP || inputs.environment == 'beta' && vars.AZURE_RESOURCE_GROUP || '' }}
+      APP_NAME: ${{ vars.APP_NAME || 'perks-and-pawns' }}
+      ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
+      CUSTOM_DOMAIN: ${{ inputs.environment == 'production' && vars.PRODUCTION_CUSTOM_DOMAIN || inputs.environment == 'beta' && vars.CUSTOM_DOMAIN || '' }}
+      CUSTOM_DOMAIN_CERTIFICATE_ID: ${{ inputs.environment == 'production' && vars.PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID || inputs.environment == 'beta' && vars.CUSTOM_DOMAIN_CERTIFICATE_ID || '' }}
+      DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+      STACK_NAME: perks-and-pawns-${{ inputs.environment }}-neu
+      LOCATION: northeurope
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - name: Validate deployment configuration
+        run: |
+          if [ -z "$RESOURCE_GROUP" ]; then
+            echo "::error::The selected environment's resource group variable is required."
+            exit 1
+          fi
+          if { [ -n "$CUSTOM_DOMAIN" ] && [ -z "$CUSTOM_DOMAIN_CERTIFICATE_ID" ]; } || \
+             { [ -z "$CUSTOM_DOMAIN" ] && [ -n "$CUSTOM_DOMAIN_CERTIFICATE_ID" ]; }; then
+            echo "::error::CUSTOM_DOMAIN and CUSTOM_DOMAIN_CERTIFICATE_ID must both be set or both be empty."
+            exit 1
+          fi
       - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -35,16 +58,37 @@ jobs:
       - name: Preview infrastructure changes
         run: |
           az deployment sub what-if --location "$LOCATION" -f infra/stack.bicep \
-            -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" deployWorkloads=false \
+            -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" environmentName="$DEPLOY_ENVIRONMENT" deployWorkloads=false \
                postgresAdminPassword='PreviewOnly-NotARealPassword1!' appDbPassword='PreviewOnly-NotARealPassword2!' \
+               customDomain="$CUSTOM_DOMAIN" customDomainCertificateId="$CUSTOM_DOMAIN_CERTIFICATE_ID" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)"
 
   deploy:
     needs: preview
     runs-on: ubuntu-latest
-    environment: beta
+    environment: ${{ inputs.environment }}
+    env:
+      RESOURCE_GROUP: ${{ inputs.environment == 'production' && vars.AZURE_PRODUCTION_RESOURCE_GROUP || inputs.environment == 'beta' && vars.AZURE_RESOURCE_GROUP || '' }}
+      APP_NAME: ${{ vars.APP_NAME || 'perks-and-pawns' }}
+      ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
+      CUSTOM_DOMAIN: ${{ inputs.environment == 'production' && vars.PRODUCTION_CUSTOM_DOMAIN || inputs.environment == 'beta' && vars.CUSTOM_DOMAIN || '' }}
+      CUSTOM_DOMAIN_CERTIFICATE_ID: ${{ inputs.environment == 'production' && vars.PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID || inputs.environment == 'beta' && vars.CUSTOM_DOMAIN_CERTIFICATE_ID || '' }}
+      DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+      STACK_NAME: perks-and-pawns-${{ inputs.environment }}-neu
+      LOCATION: northeurope
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - name: Validate deployment configuration
+        run: |
+          if [ -z "$RESOURCE_GROUP" ]; then
+            echo "::error::The selected environment's resource group variable is required."
+            exit 1
+          fi
+          if { [ -n "$CUSTOM_DOMAIN" ] && [ -z "$CUSTOM_DOMAIN_CERTIFICATE_ID" ]; } || \
+             { [ -z "$CUSTOM_DOMAIN" ] && [ -n "$CUSTOM_DOMAIN_CERTIFICATE_ID" ]; }; then
+            echo "::error::CUSTOM_DOMAIN and CUSTOM_DOMAIN_CERTIFICATE_ID must both be set or both be empty."
+            exit 1
+          fi
       - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -56,11 +100,14 @@ jobs:
         env:
           POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
           APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+          FEEDBACK_ADMIN_PASSWORD: ${{ secrets.FEEDBACK_ADMIN_PASSWORD }}
         run: |
           out=$(az stack sub create --name "$STACK_NAME" --location "$LOCATION" -f infra/stack.bicep \
             --action-on-unmanage detachAll --deny-settings-mode none --yes \
-            -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" deployWorkloads=false \
+            -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" environmentName="$DEPLOY_ENVIRONMENT" deployWorkloads=false \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
+               customDomain="$CUSTOM_DOMAIN" customDomainCertificateId="$CUSTOM_DOMAIN_CERTIFICATE_ID" \
+               feedbackAdminPassword="$FEEDBACK_ADMIN_PASSWORD" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" \
             --query outputs -o json)
           registry=$(jq -er '.registryName.value | select(type == "string" and length > 0)' <<<"$out")
@@ -83,6 +130,7 @@ jobs:
         env:
           POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
           APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+          FEEDBACK_ADMIN_PASSWORD: ${{ secrets.FEEDBACK_ADMIN_PASSWORD }}
           IMAGE: ${{ steps.foundation.outputs.login_server }}/${{ env.APP_NAME }}@${{ steps.image.outputs.digest }}
         run: |
           current=$(az containerapp show -g "$RESOURCE_GROUP" -n "ca-$APP_NAME" --query 'properties.template.containers[0].image' -o tsv 2>/dev/null || true)
@@ -93,8 +141,10 @@ jobs:
           deploy_app=$([ "$first" = true ] && echo false || echo true)
           out=$(az stack sub create --name "$STACK_NAME" --location "$LOCATION" -f infra/stack.bicep \
             --action-on-unmanage detachAll --deny-settings-mode none --yes \
-            -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" deployWorkloads=true deployApp="$deploy_app" image="$IMAGE" appImage="${current:-$IMAGE}" \
+            -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" environmentName="$DEPLOY_ENVIRONMENT" deployWorkloads=true deployApp="$deploy_app" image="$IMAGE" appImage="${current:-$IMAGE}" \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
+               customDomain="$CUSTOM_DOMAIN" customDomainCertificateId="$CUSTOM_DOMAIN_CERTIFICATE_ID" \
+               feedbackAdminPassword="$FEEDBACK_ADMIN_PASSWORD" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" \
             --query outputs -o json)
           job=$(jq -er '.migrateJobName.value | select(type == "string" and length > 0)' <<<"$out")
@@ -119,12 +169,15 @@ jobs:
         env:
           POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
           APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
+          FEEDBACK_ADMIN_PASSWORD: ${{ secrets.FEEDBACK_ADMIN_PASSWORD }}
           IMAGE: ${{ steps.workloads.outputs.image }}
         run: |
           az stack sub create --name "$STACK_NAME" --location "$LOCATION" -f infra/stack.bicep \
             --action-on-unmanage detachAll --deny-settings-mode none --yes \
-            -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" deployWorkloads=true deployApp=true image="$IMAGE" appImage="$IMAGE" \
+            -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" environmentName="$DEPLOY_ENVIRONMENT" deployWorkloads=true deployApp=true image="$IMAGE" appImage="$IMAGE" \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
+               customDomain="$CUSTOM_DOMAIN" customDomainCertificateId="$CUSTOM_DOMAIN_CERTIFICATE_ID" \
+               feedbackAdminPassword="$FEEDBACK_ADMIN_PASSWORD" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" -o none
 
       - name: Release new revision behind a traffic switch
@@ -154,5 +207,8 @@ jobs:
           url="https://$(az containerapp show -g "$RESOURCE_GROUP" -n "ca-$APP_NAME" --query properties.configuration.ingress.fqdn -o tsv)"
           for _ in $(seq 1 30); do curl -fsS "$url/readyz" && break; sleep 10; done
           curl -fsS "$url/readyz"
-          echo "### Beta deployed: $url" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$CUSTOM_DOMAIN" ]; then
+            curl -fsS "https://$CUSTOM_DOMAIN/readyz"
+          fi
+          echo "### $DEPLOY_ENVIRONMENT deployed: $url" >> "$GITHUB_STEP_SUMMARY"
           echo "Previous revision for rollback: ${previous_revision:-none}" >> "$GITHUB_STEP_SUMMARY"

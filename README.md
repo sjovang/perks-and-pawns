@@ -15,7 +15,7 @@ With no database configured, `npm run dev` starts or reuses a PostgreSQL 16 cont
 
 To use your own PostgreSQL 16+ server instead (including on platforms without Apple's CLI), set `DATABASE_URL` or the standard `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` and `PGDATABASE` variables before running `npm run dev`. For a local server without TLS, also set `DATABASE_SSL=disable`. Use a development database: `npm run dev` applies migrations at startup.
 
-Open the printed URL, create a game, and copy the private invite link from the setup screen. The host is randomly assigned White or Black; the invited player gets the other color. The host can save settings before the guest joins. The board opens for both players after the guest joins and both bans are confirmed. Both players need access to the same running server: `localhost` links work only on the host computer. See [docs/deployment.md](docs/deployment.md) for the Azure beta.
+Open the printed URL, create a game, and copy the private invite link from the setup screen. The host is randomly assigned White or Black; the invited player gets the other color. The host can save settings before the guest joins. The board opens for both players after the guest joins and both bans are confirmed. Both players need access to the same running server: `localhost` links work only on the host computer. See [docs/deployment.md](docs/deployment.md) for Azure deployment.
 
 ### Games, links and retention
 
@@ -26,6 +26,8 @@ Games survive server restarts and redeployments. An unfinished game is deleted a
 ### Running a production build
 
 `npm run build` type-checks and builds the client into `dist/` and the server into `dist-server/`. `npm run migrate` applies migrations (and, when `APP_DB_USER` and `APP_DB_PASSWORD` are set, creates or updates a least-privilege runtime role), then `npm start` serves the game. Configure the database with `DATABASE_URL` or the standard `PGHOST`, `PGUSER`, `PGPASSWORD` and `PGDATABASE` variables; TLS with certificate verification is required unless `DATABASE_SSL=disable`. Set `PORT` to choose the listening port and `TRUST_PROXY=true` behind a trusted reverse proxy. `/healthz` reports liveness and `/readyz` reports whether the database is reachable and migrated. `npm run cleanup` removes expired games and is scheduled hourly in Azure. The `Dockerfile` builds the same server as a non-root container image.
+
+Set `FEEDBACK_ADMIN_PASSWORD` to a strong, unique password to enable `/feedback`. Sign in with username `feedback` and that password to review messages oldest first and permanently discard unwanted submissions. The page is disabled when the variable is unset. Use HTTPS outside local development; HTTP Basic authentication sends credentials with each request.
 
 Click a movable piece and then a highlighted destination, or drag the piece there using a mouse or touch. You can select a different piece before making a move; invalid attempts or cancelled drops do not end your turn. Both input methods use the same move and fog rules. A piece with no legal moves cannot be selected, including a king with no safe destinations or a piece that cannot resolve check.
 
@@ -43,7 +45,11 @@ Move dots show possible attempts based only on visible information; hidden piece
 
 ## Match controls
 
-**Offer draw** unlocks on your turn after choosing your third power-up: your move 19, 25 or 31 for intervals of 6, 8 or 10. Offer before moving. Your opponent must accept or decline before playing. **Concede** ends the game in your opponent's favor unless they cannot possibly checkmate, in which case it is a draw. If an opponent disconnects, copy the game link from the player area and ask them to reopen it in the browser they joined from.
+Capture shockwaves and sparks scale with the piece taken: pawn (1), knight or bishop (3), rook (5), and queen (9). Reduced-motion settings replace the burst with a brief square highlight.
+
+**Game sound** toggles short cues for moves, captures, and match results. The setting is saved in the current browser. Sound starts only after interacting with the page.
+
+**Offer draw** unlocks on your turn after choosing your third power-up: your move 19, 25 or 31 for intervals of 6, 8 or 10. Offer before moving. Your opponent must accept or decline before playing. Declining clears the offer and play continues. **Concede** ends the game in your opponent's favor unless they cannot possibly checkmate, in which case it is a draw. If an opponent disconnects, copy the game link from the player area and ask them to reopen it in the browser they joined from.
 
 **Claim draw** is separate. You do not need agreement or three power-ups. Claim a third occurrence of a position, or 50 moves each without a pawn move or capture. Claim the current position (use **Review board** if a power is due) or choose **Declare a move** after any required power and select the legal move that would qualify. The declared move is not played. A failed claim leaves your turn intact. The fifth occurrence or 75 moves each ends the game automatically. Checkmate on the final move takes precedence.
 

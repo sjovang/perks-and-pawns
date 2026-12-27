@@ -1,6 +1,6 @@
-# Azure beta deployment
+# Azure deployment
 
-The beta runs in one resource group in North Europe (`northeurope`):
+Each environment runs in its own resource group in North Europe (`northeurope`). Production currently uses the same sizing and backup settings as beta:
 
 | Resource | Beta setting |
 |---|---|
@@ -11,7 +11,9 @@ The beta runs in one resource group in North Europe (`northeurope`):
 | Log Analytics | 30-day retention with a 0.3 GB daily cap. |
 | Budget and alerts (optional) | USD 50 monthly budget (50%, 80% actual; 100% forecast) and a PostgreSQL storage alert, sent to `ALERT_EMAIL`. |
 
-The subscription-scoped deployment stack uses [`infra/stack.bicep`](../infra/stack.bicep) to create the resource group and deploy [`infra/main.bicep`](../infra/main.bicep) into it. `appName` (default `perks-and-pawns`) is used to derive resource names. If you already deployed the beta, retain its original `APP_NAME` and resource group name to target the existing resources.
+The subscription-scoped deployment stack uses [`infra/stack.bicep`](../infra/stack.bicep) to create the resource group and deploy [`infra/main.bicep`](../infra/main.bicep) into it. Stack names are `perks-and-pawns-beta-neu` and `perks-and-pawns-production-neu`. Use separate resource groups for beta and production, even across subscriptions: stacks must not manage the same resources. `appName` (default `perks-and-pawns`) is used to derive resource names. If you already deployed the beta, retain its original `APP_NAME` and resource group name to target the existing resources.
+
+**Production readiness:** This configuration does not add a PostgreSQL delete lock, high availability, geo-redundancy, or long-term backups. Add appropriate deletion protection and backup/restore procedures before relying on it for production data.
 
 ## Cost assumptions
 
@@ -27,13 +29,14 @@ The bootstrap task uses your existing Azure CLI and GitHub CLI logins to configu
 az login
 gh auth login
 mise run bootstrap-beta
+mise run bootstrap -- --environment production
 ```
 
-Install `mise`, `uv`, Azure CLI and GitHub CLI first. The task uses the active Azure CLI subscription and the `origin` GitHub remote by default; select a subscription with `az account set --subscription <subscription-id>`, or override these with `--subscription` and `--repo`. The signed-in Azure user needs permission to create Entra applications, register providers, and assign subscription-wide roles; the GitHub user needs repository administration access. The task prompts for a deployment reviewer, confirms the target and subscription-wide permissions before changes, and securely prompts for missing database passwords. It does not create or overwrite existing secrets or conflicting repository variables. If interrupted after creating an Entra app, rerun with the printed `--client-id`. Existing `beta` environment protections are checked, not overwritten.
+Install `mise`, `uv`, Azure CLI and GitHub CLI first. Run the bootstrap separately for each environment. `mise run bootstrap` defaults to beta; `bootstrap-beta` remains an alias. The task uses the active Azure CLI subscription and the `origin` GitHub remote by default; select a subscription with `az account set --subscription <subscription-id>`, or override these with `--subscription` and `--repo`. The signed-in Azure user needs permission to create Entra applications, register providers, and assign subscription-wide roles; the GitHub user needs repository administration access. The task prompts for a deployment reviewer, confirms the target and subscription-wide permissions before changes, and securely prompts for missing database passwords. It does not overwrite existing secrets or conflicting environment variables. If interrupted after creating an Entra app, rerun with the printed `--client-id` and the same environment. Existing environment protections are checked, not overwritten.
 
-On plans that do not support required reviewers for this repository, explicitly choose `unreviewed` at the prompt or use `--allow-unreviewed` only after restricting repository write access. To supply the review policy on the command line, specify `--reviewer <github-username>` or `--allow-unreviewed`; `--yes` confirms the subscription-wide grants. Optionally override `--resource-group` or `--app-registration-name`; use `mise run bootstrap-beta -- --help` for all options. Provider registration can take several minutes.
+On plans that do not support required reviewers for this repository, explicitly choose `unreviewed` at the prompt or use `--allow-unreviewed` only after restricting repository write access. To supply the review policy on the command line, specify `--reviewer <github-username>` or `--allow-unreviewed`; `--yes` confirms the subscription-wide grants. Optionally override `--resource-group` or `--app-registration-name`; use `mise run bootstrap -- --help` for all options. Provider registration can take several minutes.
 
-The bootstrap reads the repository's GitHub OIDC subject format, including immutable owner and repository IDs when enabled. To repair credentials created by an earlier bootstrap with name-only subjects, rerun with `--client-id <AZURE_CLIENT_ID>`; the task updates only matching legacy credentials after confirmation. Other credential drift and custom OIDC subject templates require manual review. Find the client ID with `gh variable get AZURE_CLIENT_ID`. Existing environment secrets are left unchanged.
+The bootstrap reads the repository's GitHub OIDC subject format, including immutable owner and repository IDs when enabled. To repair credentials created by an earlier bootstrap with name-only subjects, rerun with `--client-id <AZURE_CLIENT_ID>`; the task updates only matching legacy credentials after confirmation. Other credential drift and custom OIDC subject templates require manual review. Find the client ID with `gh variable get AZURE_CLIENT_ID --env beta` (or `--env production`). Existing environment secrets are left unchanged.
 
 For manual setup:
 
@@ -44,9 +47,15 @@ For manual setup:
    for ns in Microsoft.App Microsoft.ContainerRegistry Microsoft.DBforPostgreSQL Microsoft.KeyVault Microsoft.ManagedIdentity Microsoft.Network Microsoft.OperationalInsights Microsoft.Insights Microsoft.Consumption; do az provider register -n "$ns"; done
    ```
 
-2. Create an Entra app registration (or user-assigned identity) for GitHub Actions with federated credentials for the repository's exact OIDC subject prefix followed by `:environment:beta` and `:ref:refs/heads/main` (the preview job). Get the prefix from `gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix`; immutable subjects include owner and repository IDs. If a custom subject template is enabled, inspect the actual token claims and configure the matching subjects instead. Grant it **Contributor**, **Role Based Access Control Administrator**, and **AcrPush** at subscription scope: the identity must create the resource group and subscription stack before a resource-group-scoped assignment could exist. The template assigns AcrPull and Key Vault Secrets User to the app identity.
-3. In the GitHub repository, create the `beta` environment with a required reviewer and restrict it to the `main` branch. Required reviewers on private repositories need GitHub Pro, Team or Enterprise; otherwise make the repository public or limit write access, because anyone who can run workflows on `main` can release.
-4. Add repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` (for example `rg-perks-and-pawns-beta-neu`), optionally `APP_NAME` and `ALERT_EMAIL`, and `beta` environment secrets `POSTGRES_ADMIN_PASSWORD` and `APP_DB_PASSWORD` (long random values, e.g. `openssl rand -base64 32`). The preview uses placeholders, not the environment secrets.
+2. Create an Entra app registration (or user-assigned identity) for each environment with a federated credential for the repository's exact OIDC subject prefix followed by `:environment:beta` or `:environment:production`. The bootstrap also maintains a `:ref:refs/heads/main` credential for compatibility with earlier workflows. Get the prefix from `gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix`; immutable subjects include owner and repository IDs. If a custom subject template is enabled, inspect the actual token claims and configure the matching subjects instead. Grant it **Contributor**, **Role Based Access Control Administrator**, and **AcrPush** at subscription scope: the identity must create the resource group and subscription stack before a resource-group-scoped assignment could exist. The template assigns AcrPull and Key Vault Secrets User to the app identity.
+3. In the GitHub repository, create the `beta` and `production` environments with required reviewers and restrict each to the `main` branch. Required reviewers on private repositories need GitHub Pro, Team or Enterprise; otherwise make the repository public or limit write access, because anyone who can run workflows on `main` can release.
+4. For each environment add environment variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, and its resource group: `AZURE_RESOURCE_GROUP` for beta or `AZURE_PRODUCTION_RESOURCE_GROUP` for production. Optionally set `APP_NAME` and `ALERT_EMAIL` per environment. Add environment secrets `POSTGRES_ADMIN_PASSWORD` and `APP_DB_PASSWORD` (long random values, e.g. `openssl rand -base64 32`). Set the optional `FEEDBACK_ADMIN_PASSWORD` environment secret to a strong, unique password to enable `/feedback`; sign in as `feedback`. Without it, review is disabled. The preview uses placeholders, not environment secrets. Existing beta repository variables still work as fallbacks; environment variables take precedence. Production uses a distinct resource-group variable so the old beta repository variable cannot target beta by accident.
+
+### Optional custom domain
+
+First deploy without a custom domain to create the Container Apps environment and app. Configure DNS ownership and a certificate in that Container Apps environment using the [Azure custom domain instructions](https://learn.microsoft.com/azure/container-apps/custom-domains-certificates). The certificate must cover the hostname and its resource ID must belong to the same Container Apps environment. Set both GitHub environment variables `CUSTOM_DOMAIN` and `CUSTOM_DOMAIN_CERTIFICATE_ID` for beta, or `PRODUCTION_CUSTOM_DOMAIN` and `PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID` for production, then redeploy. Alternatively rerun bootstrap with `--custom-domain <hostname> --custom-domain-certificate-id <certificate-resource-id>` and the same `--client-id`. Bootstrap will not overwrite conflicting values.
+
+The template manages the app's custom hostname bindings: an empty domain removes bindings previously configured outside the template. Configure DNS before enabling the variables; the deployment binds the certificate with SNI and the final smoke test checks the HTTPS custom hostname. Removing a domain requires clearing both variables and redeploying. Certificate provisioning and renewal are managed separately from this stack.
 
 ### Moving from Sweden Central
 
@@ -54,10 +63,10 @@ The beta was first attempted in Sweden Central, where PostgreSQL Burstable capac
 
 ## Releasing
 
-Run **Deploy beta** from the Actions tab on `main`.
+Run **Deploy** from the Actions tab on `main` and select `beta` or `production`. When required reviewers are configured, both the preview and deployment jobs require approval; review the preview before approving deployment.
 
-1. **preview** shows a subscription deployment what-if without changing anything. It uses placeholder passwords and previews the foundation phase, not stack detachments or the later image and workload phases.
-2. **deploy** waits for environment approval, then:
+1. The preview shows a subscription deployment what-if without changing anything. It uses placeholder passwords and previews the foundation phase, not stack detachments or the later image and workload phases.
+2. The deployment then:
    - deploys the foundation (network, database, registry, Key Vault, environment);
    - builds the image and pushes it to the registry, pinned by digest;
    - updates the jobs to the new image while the web app keeps its current image;
@@ -74,7 +83,8 @@ Migrations must stay backward compatible with the previous release, because the 
 
 - **Rollback:** `az containerapp ingress traffic set -g <rg> -n ca-<appName> --revision-weight <previous-revision>=100`. The previous revision name is in the workflow summary; `az containerapp revision list -g <rg> -n ca-<appName> -o table` lists recent ones.
 - **Logs:** Container Apps console logs are in the Log Analytics workspace (`ContainerAppConsoleLogs_CL`). The server never logs seat tokens, invite URLs or board state.
-- **Rotate database passwords:** update the GitHub secrets and run **Deploy beta**; the migrate job resets the runtime role password and Key Vault receives the new values. Restart the app revision afterwards (`az containerapp revision restart`) so it reads the new secret. Changing the administrator password is applied by the Bicep deployment.
+- **Rotate database passwords:** update the appropriate environment's GitHub secrets and run **Deploy** for that environment; the migrate job resets the runtime role password and Key Vault receives the new values. Restart the app revision afterwards (`az containerapp revision restart`) so it reads the new secret. Changing the administrator password is applied by the Bicep deployment.
+- **Feedback review:** update the `FEEDBACK_ADMIN_PASSWORD` secret for the target environment and run **Deploy** to enable or rotate access. The password is stored in Key Vault and served only over HTTPS. Discarding a message permanently deletes it.
 - **Cleanup:** the hourly `cleanup` job deletes unfinished games inactive for 24 hours and seat credentials for finished games inactive for 24 hours. Finished games and their events are never deleted by the application.
 - **Scaling:** keep one replica until load is measured. Games are safe to share across replicas, but room-creation rate limits are per replica.
 
@@ -88,4 +98,4 @@ Point-in-time restore covers the last 7 days (configurable up to 35). Finished g
 
 ## Database schema
 
-`games` holds the current versioned JSON snapshot of each game, its revision, status and result. `game_seats` holds a SHA-256 digest of each player's seat token and when it was last used. `game_events` is the ordered history of each game (created, joined, setup, bans, power offers and uses, moves, result). Every accepted action locks its game row and commits the snapshot and its events in one transaction, so concurrent requests cannot overwrite each other. `feedback` stores submitted messages and their creation times separately; the application role can insert feedback but cannot read it. Feedback is not removed by the game cleanup job.
+`games` holds the current versioned JSON snapshot of each game, its revision, status and result. `game_seats` holds a SHA-256 digest of each player's seat token and when it was last used. `game_events` is the ordered history of each game (created, joined, setup, bans, power offers and uses, moves, result). Every accepted action locks its game row and commits the snapshot and its events in one transaction, so concurrent requests cannot overwrite each other. `feedback` stores submitted messages and their creation times separately; the application role can insert, read and delete feedback. Feedback is not removed by the game cleanup job.

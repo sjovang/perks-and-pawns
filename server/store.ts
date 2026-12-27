@@ -23,7 +23,11 @@ const newToken = () => randomBytes(24).toString('base64url');
 const digest = (token: string) => createHash('sha256').update(token).digest();
 type EventRow = { type: string; side?: Side | null } & Record<string, unknown>;
 
-export type MoveLogEntry = { side: Side; from: string | null; to: string | null; promotion?: Promotion; castled?: boolean };
+export type MoveLogEntry = {
+  side: Side; from: string | null; to: string | null;
+  promotion?: Promotion; castled?: boolean;
+  captureSquare?: string; capturedType?: NonNullable<MoveEvent['capture']>['type'];
+};
 export type PowerLogEntry = { side: Side; power: PowerId; afterMove: number };
 export type PlayerView = MatchView & { host: boolean; joined: boolean; online: boolean; moves: MoveLogEntry[]; powerUses: PowerLogEntry[] };
 export type ConfirmedMove = Pick<MoveEvent, 'from' | 'to' | 'castled'> & { boardSize: number };
@@ -54,6 +58,9 @@ function gameLog(events: HistoryEvent[], side: Side) {
       to: own || event.opponentVisibility?.to ? squareName(boardSize, ...event.to) : null,
       ...(event.promoted && (own || event.opponentVisibility?.to) ? { promotion: event.promotion ?? 'queen' } : {}),
       ...(event.castled && (own || (event.opponentVisibility?.from && event.opponentVisibility.to)) ? { castled: true } : {}),
+      // Capture feedback describes the piece taken or lost, never the hidden attacker.
+      ...(event.capture && (own || event.capture.side === side)
+        ? { captureSquare: squareName(boardSize, ...event.capture.square), capturedType: event.capture.type } : {}),
     });
   }
   return { moves, powerUses };
@@ -64,6 +71,18 @@ export class GameStore {
 
   async submitFeedback(message: string): Promise<void> {
     await this.pool.query('INSERT INTO feedback (id, message) VALUES ($1, $2)', [randomUUID(), message]);
+  }
+
+  async listFeedback(): Promise<{ id: string; message: string; created_at: Date }[]> {
+    const result = await this.pool.query<{ id: string; message: string; created_at: Date }>(
+      'SELECT id, message, created_at FROM feedback ORDER BY created_at ASC, id ASC',
+    );
+    return result.rows;
+  }
+
+  async discardFeedback(id: string): Promise<boolean> {
+    const result = await this.pool.query('DELETE FROM feedback WHERE id = $1', [id]);
+    return result.rowCount === 1;
   }
 
   private async transaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {

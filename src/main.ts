@@ -4,7 +4,8 @@ import { isAreaPower, previewPowerArea, radarOptions, reconcilePowerStage, type 
 import { powerDetails, squareFile, squareName, squareRank, type PowerId } from './powerups';
 import type { MatchAction } from './online-match';
 import type { ActionResult, ConfirmedMove, GameStore, PlayerView } from '../server/store';
-import { canAnimateLanding, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
+import { canAnimateLanding, matchFeedback, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
+import { GameSound } from './game-sound';
 
 const svgNamespace = 'http://www.w3.org/2000/svg';
 
@@ -24,6 +25,27 @@ const precisionButton = element<HTMLButtonElement>('#board-precision');
 const precisionHint = element<HTMLParagraphElement>('#board-precision-hint');
 const moveLayer = element<HTMLDivElement>('#board-move-layer');
 const moveFeedback = element<HTMLParagraphElement>('#board-move-feedback');
+const soundToggle = element<HTMLButtonElement>('#game-sound');
+const soundPreference = 'night-gambit:game-sound';
+let soundEnabled = localStorage.getItem(soundPreference) !== 'off';
+const gameSound = new GameSound(soundEnabled);
+soundToggle.setAttribute('aria-pressed', String(soundEnabled));
+soundToggle.addEventListener('click', () => {
+  soundEnabled = !soundEnabled;
+  soundToggle.setAttribute('aria-pressed', String(soundEnabled));
+  gameSound.setEnabled(soundEnabled);
+  gameSound.unlock();
+  try {
+    localStorage.setItem(soundPreference, soundEnabled ? 'on' : 'off');
+  } catch (error) {
+    console.warn('Could not save the game sound preference', error);
+  }
+});
+for (const event of ['click', 'keydown']) {
+  document.addEventListener(event, event => {
+    if (event.isTrusted && event.target !== soundToggle) gameSound.unlock();
+  }, { capture: true });
+}
 const precisionSquareWidth = 48;
 const dialog = element<HTMLDialogElement>('#info-dialog');
 const drawDialog = element<HTMLDialogElement>('#draw-dialog');
@@ -159,6 +181,7 @@ function sprite(piece: Piece): string {
 function clearInteraction() {
   cancelDrag();
   cancelLanding?.();
+  moveLayer.replaceChildren();
   pendingLanding = null;
   landingNotice = null;
   selected = null;
@@ -610,11 +633,6 @@ function render() {
   updatePrecision();
   if ((focused || (precisionWasFocused && boardTools.hidden)) && !dialog.open && !powerDialog.open) focusSquare(...boardFocus);
   updateMoveFeedback();
-  const landing = pendingLanding;
-  pendingLanding = null;
-  if (landing && !dialog.open && !powerDialog.open && canAnimateLanding(landing.move, landing.before, remote)) {
-    animateMove(landing.move.from, landing.move.to);
-  }
   renderRoomStatus(remote);
 }
 
@@ -640,19 +658,20 @@ function updateMoveFeedback() {
   setText(moveFeedback, message && message !== remote?.notice ? message : '');
 }
 
-function animateMove(from: Square, to: Square) {
-  if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+function animateMove(from: Square, to: Square, impact?: Square, victim?: Piece | null): number {
+  if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 0;
   const source = boardSquare(...from);
   const target = boardSquare(...to);
   const piece = target?.querySelector<SVGElement>('.piece');
-  if (!source || !target || !piece || typeof piece.animate !== 'function') return;
+  if (!source || !target || !piece || typeof piece.animate !== 'function') return 0;
   const end = piece.getBoundingClientRect();
-  if (!end.width || !end.height) return;
+  if (!end.width || !end.height) return 0;
   const layer = moveLayer.getBoundingClientRect();
   const sourceRect = source.getBoundingClientRect();
   const targetRect = target.getBoundingClientRect();
   const dx = sourceRect.left - targetRect.left;
   const dy = sourceRect.top - targetRect.top;
+  const duration = impact ? 155 : 220;
   const clone = piece.cloneNode(true) as SVGElement;
   clone.classList.add('board-moving-piece');
   Object.assign(clone.style, { left: `${end.left - layer.left}px`, top: `${end.top - layer.top}px`, width: `${end.width}px`, height: `${end.height}px` });
@@ -661,11 +680,26 @@ function animateMove(from: Square, to: Square) {
   try {
     motion = clone.animate([
       { transform: `translate(${dx}px, ${dy}px)` },
+      ...(impact ? [{ transform: 'translate(0, 0) scale(1.12, .9)', offset: .9 }] : []),
       { transform: 'translate(0, 0)' },
-    ], { duration: 220, easing: 'cubic-bezier(.2,.75,.2,1)' });
-  } catch {
+    ], { duration, easing: impact ? 'cubic-bezier(.55,.05,.65,1)' : 'cubic-bezier(.2,.75,.2,1)' });
+  } catch (error) {
     clone.remove();
-    return;
+    console.warn('Could not animate the move', error);
+    return 0;
+  }
+  const capturedSquare = impact && victim && boardSquare(...impact);
+  let capturedPiece: HTMLElement | undefined;
+  if (capturedSquare) {
+    const rect = capturedSquare.getBoundingClientRect();
+    capturedPiece = document.createElement('div');
+    capturedPiece.className = 'board-captured-piece';
+    capturedPiece.innerHTML = sprite(victim);
+    Object.assign(capturedPiece.style, {
+      left: `${rect.left - layer.left}px`, top: `${rect.top - layer.top}px`,
+      width: `${rect.width}px`, height: `${rect.height}px`,
+    });
+    moveLayer.insertBefore(capturedPiece, clone);
   }
   piece.style.visibility = 'hidden';
   const cleanUp = () => {
@@ -673,10 +707,40 @@ function animateMove(from: Square, to: Square) {
     cancelLanding = null;
     motion.cancel();
     clone.remove();
+    capturedPiece?.remove();
     piece.style.visibility = '';
   };
   cancelLanding = cleanUp;
   void motion.finished.then(cleanUp, cleanUp);
+  return duration;
+}
+
+function animateCapture({ square, value }: NonNullable<ReturnType<typeof matchFeedback>['impact']>, delay: number) {
+  const target = boardSquare(...square);
+  if (!target || document.hidden) return;
+  const rect = target.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const layer = moveLayer.getBoundingClientRect();
+  const impact = document.createElement('div');
+  impact.className = 'capture-impact';
+  impact.dataset.value = String(value);
+  Object.assign(impact.style, {
+    left: `${rect.left - layer.left}px`, top: `${rect.top - layer.top}px`,
+    width: `${rect.width}px`, height: `${rect.height}px`,
+  });
+  impact.style.setProperty('--impact-delay', `${delay}ms`);
+  const sparkCount = 3 + value;
+  for (let index = 0; index < sparkCount; index++) {
+    const angle = (index / sparkCount + .075) * 2 * Math.PI;
+    const distance = (40 + value * 7) * (index % 2 ? .8 : 1);
+    const spark = document.createElement('span');
+    spark.style.setProperty('--spark-x', `${Math.cos(angle) * distance}%`);
+    spark.style.setProperty('--spark-y', `${Math.sin(angle) * distance}%`);
+    impact.append(spark);
+  }
+  moveLayer.querySelector('.capture-impact')?.remove();
+  impact.addEventListener('animationend', event => { if (event.target === impact) impact.remove(); });
+  moveLayer.append(impact);
 }
 
 function selectPiece(r: number, c: number): boolean {
@@ -1206,6 +1270,9 @@ async function refresh(force = false) {
     const previousPowerCount = remote?.powerUses.length ?? 0;
     if (generation !== requestGeneration || next.moves.length < previousMoveCount || next.powerUses.length < previousPowerCount) return;
     const changed = !remote || JSON.stringify(next) !== JSON.stringify(remote);
+    const feedback = matchFeedback(remote, next);
+    const square = feedback.impact?.square;
+    const victim = square && remote?.board[square[0]]?.[square[1]];
     if (next.moves.length !== previousMoveCount || next.powerUses.length !== previousPowerCount) {
       renderMoveLog(next, previousMoveCount, previousPowerCount);
     }
@@ -1246,6 +1313,13 @@ async function refresh(force = false) {
       return;
     }
     render();
+    const landing = pendingLanding;
+    pendingLanding = null;
+    const duration = landing && !dialog.open && !powerDialog.open && canAnimateLanding(landing.move, landing.before, next)
+      ? animateMove(landing.move.from, landing.move.to, square, victim?.side !== next.side ? victim : null) : 0;
+    if (feedback.impact) animateCapture(feedback.impact, duration);
+    if (feedback.move) gameSound.play(feedback.move, (feedback.move === 'capture' ? duration : 0) / 1000);
+    if (feedback.outcome) gameSound.play(feedback.outcome, feedback.move ? (duration + 170) / 1000 : 0);
     if (enteringPowerStage) openPowerChoice();
     else if (phase === 'target') highlightPowerArea(document.activeElement);
     else if (previousPowerStage && !powerStage && (previousPowerStage.mode !== 'review' || resumeFocused) && !gameOver && !dialog.open) {

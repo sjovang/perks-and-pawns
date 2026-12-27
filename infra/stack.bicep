@@ -1,10 +1,13 @@
 targetScope = 'subscription'
 
-@description('Resource group containing the beta resources.')
+@description('Resource group containing the environment resources.')
 param resourceGroupName string
 
 param location string = 'northeurope'
 param appName string = 'perks-and-pawns'
+param environmentName string = 'beta'
+param customDomain string = ''
+param customDomainCertificateId string = ''
 param deployWorkloads bool = true
 param deployApp bool = true
 param image string = ''
@@ -18,6 +21,9 @@ param postgresAdminPassword string
 @secure()
 param appDbPassword string
 
+@secure()
+param feedbackAdminPassword string = ''
+
 resource betaResourceGroup 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   name: resourceGroupName
   location: location
@@ -29,12 +35,16 @@ module beta 'main.bicep' = {
   params: {
     location: location
     appName: appName
+    environmentName: environmentName
+    customDomain: customDomain
+    customDomainCertificateId: customDomainCertificateId
     deployWorkloads: deployWorkloads
     deployApp: deployApp
     image: image
     appImage: appImage
     postgresAdminPassword: postgresAdminPassword
     appDbPassword: appDbPassword
+    feedbackAdminPassword: feedbackAdminPassword
     alertEmail: alertEmail
     budgetStartDate: budgetStartDate
   }

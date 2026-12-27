@@ -1,7 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
 import { GameStore, HttpError } from './store';
+import { feedbackPage } from './feedback';
 import type { MatchAction } from '../src/online-match';
 import { isPromotion, type MoveInput, type Square } from '../src/game';
 import { isPowerId } from '../src/powerups';
@@ -77,12 +79,14 @@ function clientKey(req: IncomingMessage, trustProxy: boolean): string {
   return forwarded || req.socket.remoteAddress || 'unknown';
 }
 
-export type AppOptions = { staticRoot?: string; trustProxy?: boolean; limiter?: RateLimiter; feedbackLimiter?: RateLimiter; isShuttingDown?: () => boolean };
+export type AppOptions = { staticRoot?: string; trustProxy?: boolean; limiter?: RateLimiter; feedbackLimiter?: RateLimiter; feedbackAuthLimiter?: RateLimiter; feedbackPassword?: string; isShuttingDown?: () => boolean };
 
 export function createHandler(store: GameStore, options: AppOptions = {}) {
   const root = resolve(options.staticRoot ?? 'dist');
   const limiter = options.limiter ?? new RateLimiter(Number(process.env.ROOM_RATE_LIMIT || 30), 10 * 60 * 1000);
   const feedbackLimiter = options.feedbackLimiter ?? new RateLimiter(5, 10 * 60 * 1000);
+  const feedbackAuthLimiter = options.feedbackAuthLimiter ?? new RateLimiter(10, 10 * 60 * 1000);
+  const feedbackPassword = options.feedbackPassword ?? process.env.FEEDBACK_ADMIN_PASSWORD;
   const trustProxy = options.trustProxy ?? process.env.TRUST_PROXY === 'true';
 
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -95,6 +99,37 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
       } catch {
         return json(res, 503, { status: 'database unavailable' });
       }
+    }
+    if (url.pathname === '/feedback' || url.pathname.startsWith('/feedback/')) {
+      if (!feedbackPassword) return json(res, 503, { error: 'Feedback review is not configured.' });
+      const auth = /^Basic ([A-Za-z0-9+/]+={0,2})$/i.exec(req.headers.authorization || '');
+      const credentials = auth ? Buffer.from(auth[1], 'base64').toString('utf8') : '';
+      const supplied = Buffer.from(credentials);
+      const expected = Buffer.from(`feedback:${feedbackPassword}`);
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+        if (req.headers.authorization && !feedbackAuthLimiter.allow(clientKey(req, trustProxy))) return json(res, 429, { error: 'Too many attempts. Try again later.' });
+        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Feedback", charset="UTF-8"', 'Cache-Control': 'no-store', ...securityHeaders });
+        return res.end('Authentication required.');
+      }
+      if (url.pathname === '/feedback' && (req.method === 'GET' || req.method === 'HEAD')) {
+        const page = feedbackPage(await store.listFeedback());
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+          ...securityHeaders,
+        });
+        return res.end(req.method === 'HEAD' ? undefined : page);
+      }
+      const discard = /^\/feedback\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/discard$/i.exec(url.pathname);
+      if (discard && req.method === 'POST') {
+        let origin: URL;
+        try { origin = new URL(req.headers.origin || ''); } catch { return json(res, 403, { error: 'Invalid request origin.' }); }
+        if (!['http:', 'https:'].includes(origin.protocol) || origin.host !== req.headers.host) return json(res, 403, { error: 'Invalid request origin.' });
+        if (!await store.discardFeedback(discard[1])) return json(res, 404, { error: 'Feedback not found.' });
+        res.writeHead(303, { Location: '/feedback', 'Cache-Control': 'no-store', ...securityHeaders });
+        return res.end();
+      }
+      return json(res, 404, { error: 'Not found.' });
     }
     if (url.pathname === '/api/feedback' && req.method === 'POST') {
       if (!feedbackLimiter.allow(clientKey(req, trustProxy))) return json(res, 429, { error: 'Too many feedback submissions. Try again later.' });

@@ -50,6 +50,8 @@ class BootstrapTests(unittest.TestCase):
             bootstrap.Inputs(subscription=SUBSCRIPTION, repo="owner/repo/extra",
                              resource_group="rg-beta", app_registration_name="app",
                              allow_unreviewed=True)
+        with self.assertRaises(ValidationError):
+            config(allow_unreviewed=True, custom_domain="game.example.com")
 
     @patch.object(bootstrap, "command")
     @patch.object(bootstrap, "az", return_value={"id": SUBSCRIPTION})
@@ -145,6 +147,13 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaises(bootstrap.BootstrapError):
             bootstrap.ensure_federation(CLIENT_ID, "owner/repo", "repo:owner@1/repo@2")
         self.assertEqual(az.call_count, 1)
+
+    @patch.object(bootstrap, "az", return_value=[])
+    def test_production_federation_uses_production_environment_subject(self, az):
+        bootstrap.ensure_federation(CLIENT_ID, "owner/repo", "repo:owner/repo", "production")
+        created = [json.loads(c.args[-1]) for c in az.call_args_list[1:]]
+        self.assertEqual(created[1]["name"], "github-production")
+        self.assertEqual(created[1]["subject"], "repo:owner/repo:environment:production")
 
     @patch.object(bootstrap, "github")
     def test_oidc_subject_prefix_supports_default_formats_and_rejects_unexpected_settings(self, github):
@@ -248,6 +257,20 @@ class BootstrapTests(unittest.TestCase):
             bootstrap.ensure_environment(config(allow_unreviewed=True))
         github.assert_not_called()
 
+    @patch.object(bootstrap, "github")
+    @patch.object(bootstrap, "github_pages")
+    def test_production_environment_is_separate(self, pages, github):
+        pages.side_effect = [[], []]
+        github.side_effect = [
+            None,
+            {"deployment_branch_policy": {"custom_branch_policies": True, "protected_branches": False},
+             "protection_rules": []},
+            None,
+        ]
+        bootstrap.ensure_environment(config(environment="production", allow_unreviewed=True))
+        self.assertEqual(github.call_args_list[0].args[1], "repos/owner/repo/environments/production")
+        self.assertIn("/production/", github.call_args_list[-1].args[1])
+
     @patch.object(bootstrap, "command")
     def test_existing_variable_conflicts_stop_before_writes(self, command):
         command.return_value = json.dumps([{"name": "AZURE_CLIENT_ID", "value": "different"}])
@@ -269,6 +292,40 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(secret_call.kwargs["input_text"], "LongPassword123!")
         self.assertNotIn("LongPassword123!", secret_call.args)
         self.assertIn("POSTGRES_ADMIN_PASSWORD", secret_call.args)
+
+    @patch.object(bootstrap, "command")
+    def test_production_values_and_optional_domain_are_environment_scoped(self, command):
+        command.side_effect = ["[]"] + [""] * 6 + [json.dumps([
+            {"name": "POSTGRES_ADMIN_PASSWORD"}, {"name": "APP_DB_PASSWORD"},
+        ])]
+        bootstrap.ensure_github_values(config(
+            environment="production", allow_unreviewed=True,
+            custom_domain="game.example.com", custom_domain_certificate_id="/certificate/id",
+        ), CLIENT_ID, "tenant")
+        writes = [c for c in command.call_args_list if c.args[:3] == ("gh", "variable", "set")]
+        self.assertEqual(len(writes), 6)
+        self.assertTrue(all(c.args[-2:] == ("--env", "production") for c in writes))
+        self.assertIn("AZURE_PRODUCTION_RESOURCE_GROUP", [c.args[3] for c in writes])
+        self.assertIn("PRODUCTION_CUSTOM_DOMAIN", [c.args[3] for c in writes])
+
+    def test_production_defaults_are_distinct(self):
+        settings = bootstrap.resolve_inputs(args(
+            subscription=SUBSCRIPTION, repo="owner/repo", reviewer="alice",
+            environment="production", resource_group=None, app_registration_name=None,
+        ))
+        self.assertEqual(settings.resource_group, "rg-perks-and-pawns-production-neu")
+        self.assertEqual(settings.app_registration_name, "perks-and-pawns-production-github")
+
+    @patch.object(bootstrap, "github_pages", return_value=[{"name": "beta"}])
+    @patch.object(bootstrap, "command")
+    def test_production_rejects_beta_target_before_writes(self, command, pages):
+        command.side_effect = [
+            json.dumps([{"name": "AZURE_SUBSCRIPTION_ID", "value": SUBSCRIPTION}]),
+            json.dumps([{"name": "AZURE_RESOURCE_GROUP", "value": "RG-BETA"}]),
+        ]
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "separate resource group"):
+            bootstrap.ensure_isolated_target(config(environment="production", allow_unreviewed=True))
+        self.assertEqual(command.call_count, 2)
 
     @patch.object(bootstrap, "az")
     def test_existing_app_is_never_adopted_by_name(self, az):
@@ -302,16 +359,18 @@ class BootstrapTests(unittest.TestCase):
     @patch.object(bootstrap, "ensure_federation")
     @patch.object(bootstrap, "ensure_app", return_value={"appId": CLIENT_ID})
     @patch.object(bootstrap, "ensure_environment")
+    @patch.object(bootstrap, "ensure_isolated_target")
     @patch.object(bootstrap, "oidc_subject_prefix", return_value="repo:owner@1/repo@2")
     @patch.object(bootstrap, "command")
     @patch.object(bootstrap, "az")
-    def test_bootstrap_orchestrates_all_prerequisites(self, az, command, prefix, environment, app,
+    def test_bootstrap_orchestrates_all_prerequisites(self, az, command, prefix, isolated, environment, app,
                                                      federation, principal, roles, values):
         az.side_effect = [{"tenantId": "tenant"}, {"tenantId": "tenant"}] + [None] * len(bootstrap.PROVIDERS)
         settings = config(allow_unreviewed=True, yes=True)
         bootstrap.bootstrap(settings)
         environment.assert_called_once_with(settings)
-        federation.assert_called_once_with(CLIENT_ID, "owner/repo", "repo:owner@1/repo@2")
+        isolated.assert_called_once_with(settings)
+        federation.assert_called_once_with(CLIENT_ID, "owner/repo", "repo:owner@1/repo@2", "beta")
         roles.assert_called_once_with(settings, "principal")
         values.assert_called_once_with(settings, CLIENT_ID, "tenant")
         registrations = [c.args for c in az.call_args_list if c.args[:2] == ("provider", "register")]

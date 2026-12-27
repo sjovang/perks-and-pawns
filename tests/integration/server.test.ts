@@ -20,9 +20,9 @@ const urlFor = (user?: { name: string; password: string }) => {
 type Instance = { url: string; pool: pg.Pool; server: Server };
 const instances: Instance[] = [];
 
-async function startInstance(options: { limiter?: RateLimiter; feedbackLimiter?: RateLimiter; user?: { name: string; password: string } } = {}): Promise<Instance> {
+async function startInstance(options: { limiter?: RateLimiter; feedbackLimiter?: RateLimiter; feedbackPassword?: string; user?: { name: string; password: string } } = {}): Promise<Instance> {
   const pool = createPool({ connectionString: urlFor(options.user), max: 4 });
-  const handler = createHandler(new GameStore(pool), { staticRoot: 'dist', limiter: options.limiter, feedbackLimiter: options.feedbackLimiter });
+  const handler = createHandler(new GameStore(pool), { staticRoot: 'dist', limiter: options.limiter, feedbackLimiter: options.feedbackLimiter, feedbackPassword: options.feedbackPassword });
   const server = createServer((req, res) => void handler(req, res));
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const instance = { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, pool, server };
@@ -79,17 +79,37 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const user = { name: 'night_gambit_test_app', password: `pw-${Date.now()}'"` };
     await ensureAppRole(db, user.name, user.password);
     await ensureAppRole(db, user.name, user.password);
-    const app = await startInstance({ user });
+    const app = await startInstance({ user, feedbackPassword: 'review-password' });
     const created = await call(app.url, '/api/rooms', { method: 'POST' });
     expect(created.status).toBe(201);
     expect((await call(app.url, `/api/rooms/${created.body.id}`, { token: created.body.token })).status).toBe(200);
     const appPool = createPool({ connectionString: urlFor(user), max: 1 });
     expect(await call(app.url, '/api/feedback', { method: 'POST', body: { message: 'A helpful suggestion.' } })).toEqual({ status: 201, body: { ok: true } });
-    await expect(appPool.query('SELECT * FROM feedback')).rejects.toThrow();
+    const authorization = `Basic ${Buffer.from('feedback:review-password').toString('base64')}`;
+    const review = await fetch(`${app.url}/feedback`, { headers: { authorization } });
+    expect(await review.text()).toContain('A helpful suggestion.');
+    const feedback = await appPool.query<{ id: string }>('SELECT id FROM feedback WHERE message = $1', ['A helpful suggestion.']);
+    const deleted = await fetch(`${app.url}/feedback/${feedback.rows[0].id}/discard`, {
+      method: 'POST', headers: { authorization, origin: app.url }, redirect: 'manual',
+    });
+    expect(deleted.status).toBe(303);
+    expect((await appPool.query('SELECT id FROM feedback WHERE id = $1', [feedback.rows[0].id])).rowCount).toBe(0);
     await expect(appPool.query('CREATE TABLE intruder (id int)')).rejects.toThrow();
     await expect(appPool.query('DROP TABLE games')).rejects.toThrow();
     await appPool.end();
     await stopInstance(app);
+  });
+
+  it('lists feedback in chronological order and discards only the requested message', async () => {
+    const app = await startInstance({ feedbackPassword: 'review-password' });
+    const ids = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
+    await db.query(`INSERT INTO feedback (id, message, created_at) VALUES
+      ($1, 'First message', '2020-01-01T00:00:00Z'), ($2, 'Second message', '2020-01-02T00:00:00Z')`, ids);
+    const headers = { authorization: `Basic ${Buffer.from('feedback:review-password').toString('base64')}` };
+    const page = await (await fetch(`${app.url}/feedback`, { headers })).text();
+    expect(page.indexOf('First message')).toBeLessThan(page.indexOf('Second message'));
+    expect((await fetch(`${app.url}/feedback/${ids[0]}/discard`, { method: 'POST', headers: { ...headers, origin: app.url }, redirect: 'manual' })).status).toBe(303);
+    expect((await db.query('SELECT id FROM feedback WHERE id = ANY($1::uuid[])', [ids])).rows).toEqual([{ id: ids[1] }]);
   });
 
   it('stores feedback separately, validates messages, and limits submissions without limiting games', async () => {
@@ -201,10 +221,11 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const whiteView = (await call(server.url, room, { token: white.token })).body;
     expect(whiteView.board[4][3]).toEqual({ side: 'white', type: 'queen' });
     expect(whiteView.notice).toBe('Move stopped at d4.');
+    expect(whiteView.moves).toEqual([{ side: 'white', from: 'd1', to: 'd4', captureSquare: 'd4', capturedType: 'rook' }]);
     const blackView = (await call(server.url, room, { token: black.token })).body;
     expect(blackView).not.toHaveProperty('move');
     expect(blackView.notice).toBe('');
-    expect(blackView.moves).toEqual([{ side: 'white', from: null, to: null }]);
+    expect(blackView.moves).toEqual([{ side: 'white', from: null, to: null, captureSquare: 'd4', capturedType: 'rook' }]);
   });
 
   it('keeps expansion out until the pool refills and preserves historical move coordinates', async () => {
