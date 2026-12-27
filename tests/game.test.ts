@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { applyResolvedMove, chess960BackRank, hiddenAttacks, isChess960BackRank, hiddenAttackTargets, hiddenThreats, inCheck, initialBoard, legalMoves, moveOptions, moves, resolveMove, visibleSquares, type Board, type PieceType, type Side, type Square } from '../src/game';
+import { applyResolvedMove, chess960BackRank, completeMove, hiddenAttacks, isChess960BackRank, hiddenAttackTargets, hiddenThreats, inCheck, initialBoard, legalMoves, moveOptions, moves, resolveMove, visibleSquares, type Board, type PieceType, type Side, type Square } from '../src/game';
 
 const emptyBoard = (): Board => Array.from({ length: 8 }, () => Array(8).fill(null));
 
@@ -68,6 +68,53 @@ test('sliding pieces stop at friendly pieces and capture the first enemy', () =>
   expect(destinations).not.toContain('1,4');
   expect(destinations).not.toContain('4,5');
   expect(destinations).toContain('4,0');
+});
+
+test('Bank Shot reflects once at the expanded board edge and can give check', () => {
+  const board: Board = Array.from({ length: 10 }, () => Array(10).fill(null));
+  board[4][2] = { side: 'white', type: 'bishop', ability: 'bishop-bank' };
+  expect(legalMoves(board, 4, 2)).toEqual(expect.arrayContaining([[3, 1], [2, 0], [1, 1], [0, 2]]));
+  expect(legalMoves(board, 4, 2)).not.toContainEqual([2, 2]); // No bounce at the original edge.
+  expect(legalMoves(board, 4, 2)).not.toContainEqual([1, 3]); // No second bounce.
+  board[0][2] = { side: 'black', type: 'king' };
+  expect(inCheck(board, 'black')).toBe(true);
+  board[2][0] = { side: 'white', type: 'pawn' };
+  expect(legalMoves(board, 4, 2)).not.toContainEqual([1, 1]);
+  expect(inCheck(board, 'black')).toBe(false);
+});
+
+test('Bank Shot fog overshoots follow the previewed path and stop at a hidden blocker', () => {
+  const board = emptyBoard();
+  board[0][3] = { side: 'white', type: 'bishop', ability: 'bishop-bank' };
+  const from: Square = [0, 3], to: Square = [7, 4];
+  expect(legalMoves(board, ...from).filter(([r, c]) => r === to[0] && c === to[1])).toEqual([to]);
+  board[2][1] = { side: 'black', type: 'rook' }; // Revealed left route is not offered for this destination.
+  board[5][6] = { side: 'black', type: 'pawn' }; // Hidden on the right route, after the bounce.
+  const reveal = new Set(['2,1']);
+  expect(resolveMove(board, from, to, reveal)).toEqual([5, 6]);
+  board[5][6].fortified = true;
+  expect(resolveMove(board, from, to, reveal)).toEqual([4, 7]);
+});
+
+test.each<Side>(['white', 'black'])('Backstrike lets %s capture backward without promoting at home', side => {
+  const board = emptyBoard();
+  const opponent = side === 'white' ? 'black' : 'white';
+  const home = side === 'white' ? 7 : 0, forward = side === 'white' ? -1 : 1;
+  const row = home + forward;
+  board[row][4] = { side, type: 'pawn', upgraded: true, ability: 'pawn-backstrike' };
+  board[row][5] = { side: opponent, type: 'pawn', enPassantVulnerable: true };
+  board[home][3] = { side: opponent, type: 'king' };
+  expect(inCheck(board, opponent)).toBe(true);
+  board[home][3] = { side: opponent, type: 'rook', concealed: 1 };
+  board[home][4] = { side: opponent, type: 'rook' };
+  const options = moveOptions(board, row, 4);
+  expect(options).toEqual(expect.arrayContaining([[home, 3], [row + forward, 5], [row + 2 * forward, 4]]));
+  expect(options).not.toContainEqual([home, 4]);
+  expect(options).not.toContainEqual([home, 5]);
+  board[home][5] = { side: opponent, type: 'rook', fortified: true };
+  expect(legalMoves(board, row, 4)).not.toContainEqual([home, 5]);
+  expect(completeMove(board, { from: [row, 4], to: [home, 3] }).capture?.square).toEqual([home, 3]);
+  expect(board[home][3]).toEqual({ side, type: 'pawn', upgraded: true });
 });
 
 test('knights jump over pieces and kings move only one square', () => {

@@ -223,7 +223,7 @@ test('movement powers apply to the selected eligible pieces', () => {
 
 test('Field Promotion turns only real pawns across the midpoint into knights', () => {
   const board: Board = Array.from({ length: 12 }, () => Array(12).fill(null));
-  board[5][3] = { side: 'white', type: 'pawn', upgraded: true, fortified: true };
+  board[5][3] = { side: 'white', type: 'pawn', upgraded: true, fortified: true, ability: 'pawn-backstrike' };
   board[5][4] = { side: 'white', type: 'pawn', decoy: true };
   board[6][3] = { side: 'white', type: 'pawn' };
   board[5][5] = { side: 'black', type: 'pawn' };
@@ -247,6 +247,24 @@ test('Sentry includes the extra straight squares of a bishop with Detour', () =>
   const sentry = applyPower(detour, 'white', 'sentry', '4,4').reveal;
   expect(sentry).toContain('4,5');
   expect(sentry).not.toContain('4,6');
+});
+
+test('Bank Shot and Backstrike target eligible pieces and extend Sentry reveals', () => {
+  const board = empty();
+  board[4][2] = { side: 'white', type: 'bishop' };
+  board[4][4] = { side: 'white', type: 'pawn' };
+  board[4][5] = { side: 'white', type: 'bishop', ability: 'bishop-detour' };
+  board[4][6] = { side: 'white', type: 'pawn', decoy: true };
+  board[4][7] = { side: 'black', type: 'pawn' };
+  const position = state(board);
+  for (const [id, target, attack] of [['bank-shot', '4,2', '0,2'], ['backstrike', '4,4', '5,3']] as const) {
+    expect(eligiblePowers({ ...position, fogOfWar: false }, 'white', [])).toContain(id);
+    expect(targets(id, position, 'white').map(({ value }) => value)).toEqual([target]);
+    expect(applyPower(position, 'white', 'sentry', target).reveal).not.toContain(attack);
+    const active = applyPower(position, 'white', id, target);
+    expect(eligiblePowers(active, 'white', [])).not.toContain(id);
+    expect(applyPower(active, 'white', 'sentry', target).reveal).toContain(attack);
+  }
 });
 
 test('board targeting maps eligible pawns and captured pawn squares to their power values', () => {

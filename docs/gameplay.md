@@ -79,7 +79,7 @@ The log shows numbered moves newest first, with White and Black side by side. Po
 
 ### Card reference
 
-The [catalog](../src/powerups.ts) has 18 cards. Keep its size even so two bans leave an even pool before playability filtering.
+The [catalog](../src/powerups.ts) has 20 cards. Keep its size even so two bans leave an even pool before playability filtering.
 
 | Card | Effect |
 | --- | --- |
@@ -101,6 +101,8 @@ The [catalog](../src/powerups.ts) has 18 cards. Keep its size even so two bans l
 | Diagonal Shift | Give a rook an optional one-square diagonal move until it moves. |
 | Field Promotion | Turn a pawn on the opponent's half into a knight. |
 | Bishop's Detour | Let a bishop move or capture one square straight until it moves. |
+| Bank Shot | Let a bishop bounce a diagonal move off one edge of the current board until it moves. Its path stops at the first occupied square as usual, and it cannot bounce at a corner. |
+| Backstrike | Let a pawn capture one square diagonally backward until it moves. It cannot move backward into an empty square or capture en passant backward. |
 
 Reveal effects last for the activating move and can see through smoke.
 

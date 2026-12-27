@@ -1,4 +1,4 @@
-import { boardBorder, completeMove, distinctMoves, hasLegalMove, INITIAL_BOARD_SIZE, inCheck, legalMoves, moves, visibleSquares, type Board, type Piece, type PieceType, type Side, type Square } from './game';
+import { bishopBankSquares, boardBorder, completeMove, distinctMoves, hasLegalMove, INITIAL_BOARD_SIZE, inCheck, legalMoves, moves, pawnAttackSquares, visibleSquares, type Board, type Piece, type PieceType, type Side, type Square } from './game';
 export { finishTurn, hasLegalMove } from './game';
 
 export const powers = [
@@ -20,6 +20,8 @@ export const powers = [
   { id: 'crossroads', name: 'Crossroads', description: 'Reveal an entire rank and file for this move. Choose where they cross.' },
   { id: 'field-promotion', name: 'Field Promotion', description: "Turn one of your pawns on the opponent's half into a knight." },
   { id: 'detour', name: "Bishop's Detour", description: 'Let a bishop move or capture one square straight until it moves.' },
+  { id: 'bank-shot', name: 'Bank Shot', description: 'Let a bishop bounce its diagonal move off one board edge until it moves.' },
+  { id: 'backstrike', name: 'Backstrike', description: 'Let a pawn capture one square diagonally backward until it moves.' },
 ] as const;
 
 const pieceTypes: PieceType[] = ['king', 'queen', 'rook', 'bishop', 'knight', 'pawn'];
@@ -101,16 +103,12 @@ function isSafeAfterPlacement(board: Board, side: Side, square: Square, piece: P
 
 function attackedSquares(board: Board, row: number, col: number): Square[] {
   const piece = board[row][col]!;
+  if (piece.type === 'pawn') return pawnAttackSquares(board, row, col, piece);
+  if (piece.type === 'bishop' && piece.ability === 'bishop-bank') return bishopBankSquares(board, row, col);
   const result: Square[] = [];
   const inside = (r: number, c: number) => r >= 0 && c >= 0 && r < board.length && c < board.length;
   const add = (r: number, c: number) => { if (inside(r, c)) result.push([r, c]); };
-  if (piece.type === 'pawn') {
-    const dr = piece.side === 'white' ? -1 : 1;
-    for (const dc of [-1, 1]) {
-      add(row + dr, col + dc);
-      if (piece.upgraded && inside(row + dr, col + dc) && !board[row + dr][col + dc]) add(row + 2 * dr, col + 2 * dc);
-    }
-  } else if (piece.type === 'knight') {
+  if (piece.type === 'knight') {
     for (const [dr, dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) add(row + dr, col + dc);
     if (piece.ability === 'knight-leap') for (const [dr, dc] of [[-1,0],[1,0],[0,-1],[0,1]]) add(row + dr, col + dc);
   } else {
@@ -166,7 +164,8 @@ export function targets(id: PowerId, state: PowerState, side: Side): PowerTarget
       (id === 'smoke' && own && piece.type !== 'king' && !piece.concealed) ||
       (id === 'fortify' && own && piece.type !== 'king' && !piece.fortified) ||
       (id === 'leap' && own && piece.type === 'knight' && !piece.ability) ||
-      (id === 'detour' && own && piece.type === 'bishop' && !piece.ability) ||
+      ((id === 'detour' || id === 'bank-shot') && own && piece.type === 'bishop' && !piece.ability) ||
+      (id === 'backstrike' && own && piece.type === 'pawn' && !piece.ability) ||
       ((id === 'march' || id === 'shift') && own && piece.type === 'rook' && !piece.ability);
     if (valid) options.push({ value: `${r},${c}`, label: `${squareName(board.length, r, c)}${own ? ` · ${piece.type}` : ''}` });
   }
@@ -306,12 +305,15 @@ export function applyPower(state: PowerState, side: Side, id: PowerId, target?: 
       else if (id === 'field-promotion') {
         piece.type = 'knight';
         delete piece.upgraded;
+        delete piece.ability;
         delete piece.enPassantVulnerable;
       }
       else if (id === 'smoke') piece.concealed = 2;
       else if (id === 'fortify') piece.fortified = true;
       else if (id === 'leap') piece.ability = 'knight-leap';
       else if (id === 'detour') piece.ability = 'bishop-detour';
+      else if (id === 'bank-shot') piece.ability = 'bishop-bank';
+      else if (id === 'backstrike') piece.ability = 'pawn-backstrike';
       else if (id === 'march') piece.ability = 'long-march';
       else if (id === 'shift') piece.ability = 'diagonal-shift';
     }

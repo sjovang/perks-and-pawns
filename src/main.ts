@@ -379,6 +379,8 @@ const targetInstructions: Partial<Record<PowerId, string>> = {
   crossroads: 'Choose where the rank and file cross to preview the reveal. Then activate Crossroads.',
   'field-promotion': "Choose one of your pawns on the opponent's half to turn it into a knight.",
   detour: 'Choose one of your highlighted bishops.',
+  'bank-shot': 'Choose one of your highlighted bishops.',
+  backstrike: 'Choose one of your highlighted pawns.',
 };
 
 function beginPowerTarget(id: PowerId, choices: BoardPowerTarget[]) {
