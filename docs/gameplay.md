@@ -80,7 +80,7 @@ The log shows numbered moves newest first, with White and Black side by side. Po
 
 ### Card reference
 
-The [catalog](../src/powerups.ts) has 18 cards. Keep its size even so two bans leave an even pool before playability filtering.
+The [catalog](../src/powerups.ts) has 20 cards. Keep its size even so two bans leave an even pool before playability filtering.
 
 | Card | Effect |
 | --- | --- |
@@ -102,6 +102,8 @@ The [catalog](../src/powerups.ts) has 18 cards. Keep its size even so two bans l
 | Diagonal Shift | Give a rook an optional one-square diagonal move until it moves. |
 | Field Promotion | Turn a pawn on the opponent's half into a knight. |
 | Bishop's Detour | Let a bishop move or capture one square straight until it moves. |
+| Bank Shot | Let a bishop bounce a diagonal move off one edge of the current board until it moves. Its path stops at the first occupied square as usual, and it cannot bounce at a corner. |
+| Backstrike | Let a pawn capture one square diagonally backward until it moves. It cannot move backward into an empty square or capture en passant backward. |
 
 Reveal effects last for the activating move and can see through smoke.
 
@@ -136,7 +138,7 @@ Older games use verified move and power history for draw tracking where availabl
 | Calculation | One rating period per game. `K × (score − expected score)` using pre-game ratings, rounded to the nearest integer (halves away from zero). Expected scores use [FIDE table 8.1.2](https://handbook.fide.com/chapter/B022024); differences are capped at 400 for a player rated below 2650. |
 | K-factor | 40 for the first 30 rated games. After that: 10 if the player has ever reached 2400; otherwise 20. See [the rating code](../server/rating.ts). |
 | Differences from FIDE | Start at 1500, no 1400 list threshold, floor of 100, and no under-18 K-factor (birth dates aren't collected). |
-| Display and history | Ratings appear beside usernames in the game view. No leaderboards. Each rated game stores a history row per player with time, side, score, opponent rating, expected score, K, and before/after ratings. |
+| Display and history | Your current rating appears under your username on your profile. Ratings also appear beside usernames in the game view. No leaderboards. Each rated game stores a history row per player with time, side, score, opponent rating, expected score, K, and before/after ratings. |
 
 ### Retention
 

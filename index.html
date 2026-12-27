@@ -5,6 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#211d25">
   <title>Perks &amp; Pawns — Chess, in the dark</title>
+  <meta name="description" content="Challenge a friend to a private game of chess with fog of war and unpredictable power plays.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Perks &amp; Pawns">
+  <meta property="og:title" content="Perks &amp; Pawns — Chess, in the dark">
+  <meta property="og:description" content="Challenge a friend to a private game of chess with fog of war and unpredictable power plays.">
+  <meta property="og:url" content="__PUBLIC_ORIGIN__/">
+  <meta property="og:image" content="__PUBLIC_ORIGIN__/og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="A pixel-art chess board mid-game, half hidden in fog, beside the Perks &amp; Pawns title and power-up cards.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Perks &amp; Pawns — Chess, in the dark">
+  <meta name="twitter:description" content="Challenge a friend to a private game of chess with fog of war and unpredictable power plays.">
+  <meta name="twitter:image" content="__PUBLIC_ORIGIN__/og-image.png">
+  <meta name="twitter:image:alt" content="A pixel-art chess board mid-game, half hidden in fog, beside the Perks &amp; Pawns title and power-up cards.">
   <link rel="icon" type="image/svg+xml" href="/knight.svg">
   <script defer src="https://stats.liasis.dev/script.js" data-website-id="ee03f1a1-222e-45d0-a33a-e4eaa4758d56" data-exclude-search="true" data-exclude-hash="true"></script>
   <script type="module" src="/src/main.ts"></script>
@@ -33,9 +49,37 @@
 
     <main id="main-content" tabindex="-1">
       <section id="lobby" class="lobby" hidden>
-        <h1>Chess, in the dark.</h1>
-        <p>Challenge a friend to a private game of chess with fog of war and unpredictable power plays.</p>
-        <button type="button" class="power-confirm" id="create-game">Create a game</button>
+        <div class="lobby-hero">
+          <div class="lobby-copy">
+            <h1>Chess, in the dark.</h1>
+            <p>Challenge a friend to a private game of chess with fog of war and unpredictable power plays.</p>
+            <button type="button" class="power-confirm" id="create-game">Create a game</button>
+          </div>
+          <figure class="showcase" role="img" aria-label="A game in progress, seen by White. Fog of war hides most of Black’s side; only the pieces near White’s army are visible.">
+            <div class="board-frame showcase-frame" id="showcase-frame" style="--board-size: 8" aria-hidden="true">
+              <div class="board-files board-files-top"></div>
+              <div class="board-ranks board-ranks-left"></div>
+              <div class="board"></div>
+              <div class="board-ranks board-ranks-right"></div>
+              <div class="board-files board-files-bottom"></div>
+            </div>
+          </figure>
+        </div>
+        <section class="power-carousel" id="power-carousel" aria-labelledby="power-carousel-title">
+          <div class="power-carousel-head">
+            <h2 id="power-carousel-title">Power-ups</h2>
+            <div class="power-carousel-controls">
+              <button type="button" class="text-button" data-step="-1" aria-controls="power-carousel-track" aria-label="Previous power-ups">
+                <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M9 3h2v2H9v2H7v2h2v2h2v2H9v-2H7V9H5V7h2V5h2z"/></svg>
+              </button>
+              <button type="button" class="text-button" data-step="1" aria-controls="power-carousel-track" aria-label="Next power-ups">
+                <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M5 3h2v2h2v2h2v2H9v2H7v2H5v-2h2V9h2V7H7V5H5z"/></svg>
+              </button>
+            </div>
+          </div>
+          <p class="power-carousel-note">Every few moves, each player picks one of two from a shared pool.</p>
+          <ul class="carousel-track" id="power-carousel-track" tabindex="0" aria-label="Power-up cards"></ul>
+        </section>
       </section>
       <div id="room-notices" class="room-notices">
         <p id="auth-notice" class="connection-status" role="status"></p>
@@ -50,6 +94,7 @@
       </div>
       <section id="profile" class="profile" aria-labelledby="profile-title" hidden>
         <h1 id="profile-title" tabindex="-1">Your profile</h1>
+        <p id="profile-rating" class="profile-rating" hidden>Rating: <span></span></p>
         <p id="profile-summary" class="profile-summary"></p>
         <div id="profile-sign-in" class="profile-sign-in" hidden></div>
         <section id="profile-active" class="profile-panel" aria-labelledby="profile-active-title" hidden>

@@ -79,7 +79,7 @@ function couldMate({ board, captured, banned }: Position, side: Side): boolean {
   if (!material.some(p => p.side === side)) return false;
   if (reserves || !banned.includes('decoy') || board.some(rank => rank.some(p => p?.decoy))) return true;
   if (material.length === 1 && material[0].type === 'knight') return !!material[0].ability || !banned.includes('leap');
-  if (material.every(p => p.type === 'bishop' && p.color === material[0].color && !p.ability)) return !banned.includes('detour');
+  if (material.every(p => p.type === 'bishop' && p.color === material[0].color && p.ability !== 'bishop-detour')) return !banned.includes('detour');
   return true;
 }
 

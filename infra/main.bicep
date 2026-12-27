@@ -261,7 +261,6 @@ var feedbackEnv = empty(feedbackAdminPassword) ? [] : [{ name: 'FEEDBACK_ADMIN_P
 var signInEnv = discordEnabled ? [
   { name: 'DISCORD_CLIENT_ID', value: discordClientId }
   { name: 'DISCORD_CLIENT_SECRET', secretRef: 'discord-client-secret' }
-  { name: 'PUBLIC_URL', value: appPublicUrl }
 ] : []
 var userIdentity = { type: 'UserAssigned', userAssignedIdentities: { '${identity.id}': {} } }
 
@@ -304,6 +303,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployWorkloads && d
             { name: 'PGPASSWORD', secretRef: 'pg-app-password' }
             { name: 'DB_POOL_MAX', value: '8' }
             { name: 'TRUST_PROXY', value: 'true' }
+            { name: 'PUBLIC_URL', value: appPublicUrl }
           ], feedbackEnv, signInEnv)
           probes: [
             { type: 'Liveness', httpGet: { path: '/healthz', port: 3000 }, periodSeconds: 15, failureThreshold: 3 }

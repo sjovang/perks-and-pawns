@@ -53,16 +53,17 @@ it('distinguishes same-color bishops from a reachable change of color or a reser
   game.board[7][2] = { type: 'bishop', side: 'white' };
   game.board[0][7] = { type: 'king', side: 'black' };
   game.board[0][5] = { type: 'bishop', side: 'black' };
-  for (const change of ['reserve', 'detour', 'opposite color', 'none']) {
+  for (const change of ['reserve', 'detour', 'opposite color', 'bank shot', 'none']) {
     const trial = Match.fromSnapshot(game.toSnapshot());
     if (change === 'reserve') trial.captured.push({ side: 'black', square: [2, 2] });
     if (change === 'detour') trial.banned = ['decoy', 'expand'];
+    if (change === 'bank shot') trial.board[7][2]!.ability = 'bishop-bank';
     if (change === 'opposite color') {
       trial.board[0][4] = trial.board[0][5];
       trial.board[0][5] = null;
     }
     trial.act('white', { type: 'move', from: [7, 0], to: [6, 0] });
-    expect(trial.result !== null).toBe(change === 'none');
+    expect(trial.result !== null).toBe(change === 'none' || change === 'bank shot');
   }
 });
 

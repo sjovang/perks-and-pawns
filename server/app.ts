@@ -118,10 +118,15 @@ function clientKey(req: IncomingMessage, trustProxy: boolean): string {
 export type AppOptions = {
   staticRoot?: string; trustProxy?: boolean; limiter?: RateLimiter; feedbackLimiter?: RateLimiter; feedbackAuthLimiter?: RateLimiter; feedbackPassword?: string;
   authLimiter?: RateLimiter; isShuttingDown?: () => boolean; accounts?: AccountStore; auth?: AuthConfig;
+  /** Origin players use to reach the server; makes the Open Graph URLs in index.html absolute. */
+  publicOrigin?: string;
 };
+
+export const publicOriginToken = '__PUBLIC_ORIGIN__';
 
 export function createHandler(store: GameStore, options: AppOptions = {}) {
   const root = resolve(options.staticRoot ?? 'dist');
+  const indexPath = resolve(root, 'index.html');
   const limiter = options.limiter ?? new RateLimiter(Number(process.env.ROOM_RATE_LIMIT || 30), 10 * 60 * 1000);
   const feedbackLimiter = options.feedbackLimiter ?? new RateLimiter(5, 10 * 60 * 1000);
   const authLimiter = options.authLimiter ?? new RateLimiter(Number(process.env.AUTH_RATE_LIMIT || 60), 10 * 60 * 1000);
@@ -217,6 +222,7 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
       ]);
       return send(200, {
         username: account.username,
+        rating: account.rating,
         ...(first ? { record: first[0], active: first[1].games, moreActive: first[1].more } : {}),
         games: page.games,
         next: page.next && encodeCursor(page.next),
@@ -341,7 +347,8 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
     }
     if (!path.startsWith(root + sep)) return json(res, 404, { error: 'Not found.' });
     try {
-      const contents = await readFile(path);
+      let contents: Buffer | string = await readFile(path);
+      if (path === indexPath) contents = contents.toString('utf8').replaceAll(publicOriginToken, options.publicOrigin ?? '');
       const cache = path.includes(`${sep}assets${sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache';
       res.writeHead(200, { 'Content-Type': mime[extname(path)] || 'application/octet-stream', 'Cache-Control': cache, ...securityHeaders });
       res.end(req.method === 'HEAD' ? undefined : contents);
