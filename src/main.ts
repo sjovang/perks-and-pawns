@@ -24,6 +24,11 @@ const moveLayer = element<HTMLDivElement>('#board-move-layer');
 const moveFeedback = element<HTMLParagraphElement>('#board-move-feedback');
 const precisionWidth = 480;
 const dialog = element<HTMLDialogElement>('#info-dialog');
+const feedbackDialog = element<HTMLDialogElement>('#feedback-dialog');
+const feedbackForm = element<HTMLFormElement>('#feedback-form');
+const feedbackMessage = element<HTMLTextAreaElement>('#feedback-message');
+const feedbackStatus = element<HTMLParagraphElement>('#feedback-status');
+const feedbackSubmit = element<HTMLButtonElement>('#feedback-submit');
 const powerDialog = element<HTMLDialogElement>('#power-dialog');
 const powerCards = element<HTMLDivElement>('#power-cards');
 const targetPrompt = element<HTMLElement>('#power-target-prompt');
@@ -848,6 +853,42 @@ boardElement.addEventListener('keydown', event => {
   }
 });
 element<HTMLButtonElement>('#help-button').addEventListener('click', () => dialog.showModal());
+element<HTMLButtonElement>('#feedback-button').addEventListener('click', () => {
+  feedbackDialog.showModal();
+  feedbackMessage.focus();
+});
+feedbackForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const message = feedbackMessage.value.trim();
+  if (!message) {
+    feedbackStatus.textContent = 'Please enter your feedback.';
+    feedbackMessage.focus();
+    return;
+  }
+  feedbackSubmit.disabled = true;
+  feedbackStatus.textContent = 'Sending feedback…';
+  void (async () => {
+    try {
+      const response = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message }),
+      });
+      if (!response.ok) {
+        feedbackStatus.textContent = response.status === 429
+          ? 'Too many submissions. Please wait a few minutes and try again.'
+          : 'Couldn’t send feedback. Please try again.';
+        return;
+      }
+      if (feedbackMessage.value.trim() === message) feedbackMessage.value = '';
+      feedbackStatus.textContent = 'Thank you for your feedback.';
+    } catch {
+      feedbackStatus.textContent = 'Couldn’t send feedback. Check your connection and try again.';
+    } finally {
+      feedbackSubmit.disabled = false;
+    }
+  })();
+});
 setupStart.addEventListener('click', () => {
   if (powerStage?.kind !== 'setup' || powerStage.mode !== 'dialog') return;
   void submitPowerAction({ type: 'setup', interval: Number(setupInterval.value) });
@@ -878,6 +919,7 @@ powerDialog.addEventListener('cancel', event => {
   reviewBoard();
 });
 dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+feedbackDialog.addEventListener('click', event => { if (event.target === feedbackDialog) feedbackDialog.close(); });
 
 type RoomOperation = 'create' | 'join' | 'view' | 'action';
 class RequestError extends Error {

@@ -16,11 +16,17 @@
     <header class="topbar">
       <a class="brand" href="/" aria-label="Perks &amp; Pawns lobby">
         <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 16 16" shape-rendering="crispEdges"><path fill="currentColor" d="M5 2h2V1h2v2h2v1h2v2h1v7h1v2H2v-2h2v-2h1V9H3v1H1V8h1V6h1V5h2V2zm1 4v2h2V6H6z" fill-rule="evenodd"/></svg>
+          <svg viewBox="0 0 24 24" shape-rendering="crispEdges">
+            <path fill="currentColor" d="M10 4V2h3v2h3v1h2v2h1v11h1v3H5v-3h3v-2h1v-2h2v-3H9v1H5v-1H3V8h2V6h2V4z"/>
+            <path fill="var(--accent)" d="M8 7h2v2H8zM4 10h3v1H4z"/>
+          </svg>
         </span>
         <span class="brand-name">Perks <span>&amp; Pawns</span></span>
       </a>
-      <button class="text-button" id="help-button">How to play</button>
+      <div class="topbar-actions">
+        <button type="button" class="text-button" id="feedback-button">Send feedback</button>
+        <button type="button" class="text-button" id="help-button">How to play</button>
+      </div>
     </header>
 
     <main>
@@ -117,14 +123,6 @@
           <button type="button" class="power-confirm" id="power-activate" aria-describedby="power-target-selection" disabled></button>
         </div>
 
-        <details class="board-help">
-          <summary>Fog &amp; move controls</summary>
-          <div>
-            <p>Click a piece and a highlighted destination, or drag it there. Use the arrow keys to navigate and Space or Enter to select or move.</p>
-            <p><strong>!</strong> Unseen threat. <strong>+</strong> Attacks an unseen piece. Fog can change where a move lands.</p>
-          </div>
-        </details>
-
         <section class="move-log" aria-labelledby="move-log-title">
           <h2 id="move-log-title">Log</h2>
           <p id="move-log-empty">No moves yet.</p>
@@ -149,6 +147,18 @@
       </section>
     </main>
   </div>
+  <dialog id="feedback-dialog" class="info-dialog" aria-labelledby="feedback-title">
+    <form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form>
+    <h2 id="feedback-title">Send feedback</h2>
+    <form id="feedback-form" class="feedback-form">
+      <p>Tell us what you think. Please don’t include personal information or game links.</p>
+      <label for="feedback-message">Your feedback</label>
+      <textarea id="feedback-message" name="message" rows="5" maxlength="2000" aria-describedby="feedback-hint" required></textarea>
+      <p id="feedback-hint" class="feedback-hint">Up to 2,000 characters.</p>
+      <p id="feedback-status" role="status" aria-live="polite"></p>
+      <button type="submit" class="power-confirm" id="feedback-submit">Send feedback</button>
+    </form>
+  </dialog>
   <dialog id="power-dialog" class="power-dialog" aria-labelledby="power-title" aria-describedby="power-description">
     <h2 id="power-title"></h2>
     <p id="power-description"></p>
@@ -182,7 +192,7 @@
       </section>
       <section>
         <h3>Read the fog</h3>
-        <p><strong>!</strong> marks an unseen threat; <strong>+</strong> means your piece attacks an unseen opponent. Rooks, bishops and queens stop at the first unseen enemy on their path and capture it. Pawns stop before a blocker. Your king must stay out of check, even from an unseen attacker.</p>
+        <p><strong>!</strong> marks an unseen threat; <strong>+</strong> means your piece attacks an unseen opponent. Fog can change where a move lands: rooks, bishops and queens stop at the first unseen enemy on their path and capture it. Pawns stop before a blocker. Your king must stay out of check, even from an unseen attacker.</p>
       </section>
       <section>
         <h3>Play a perk</h3>

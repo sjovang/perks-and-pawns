@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { latestSchemaVersion } from './db';
 import { Match, type MatchAction, type MatchEvent, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
@@ -50,6 +50,10 @@ function moveLog(events: HistoryEvent[], side: Side): MoveLogEntry[] {
 
 export class GameStore {
   constructor(private readonly pool: pg.Pool) {}
+
+  async submitFeedback(message: string): Promise<void> {
+    await this.pool.query('INSERT INTO feedback (id, message) VALUES ($1, $2)', [randomUUID(), message]);
+  }
 
   private async transaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();

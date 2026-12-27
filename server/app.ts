@@ -61,11 +61,12 @@ function clientKey(req: IncomingMessage, trustProxy: boolean): string {
   return forwarded || req.socket.remoteAddress || 'unknown';
 }
 
-export type AppOptions = { staticRoot?: string; trustProxy?: boolean; limiter?: RateLimiter; isShuttingDown?: () => boolean };
+export type AppOptions = { staticRoot?: string; trustProxy?: boolean; limiter?: RateLimiter; feedbackLimiter?: RateLimiter; isShuttingDown?: () => boolean };
 
 export function createHandler(store: GameStore, options: AppOptions = {}) {
   const root = resolve(options.staticRoot ?? 'dist');
   const limiter = options.limiter ?? new RateLimiter(Number(process.env.ROOM_RATE_LIMIT || 30), 10 * 60 * 1000);
+  const feedbackLimiter = options.feedbackLimiter ?? new RateLimiter(5, 10 * 60 * 1000);
   const trustProxy = options.trustProxy ?? process.env.TRUST_PROXY === 'true';
 
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -78,6 +79,19 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
       } catch {
         return json(res, 503, { status: 'database unavailable' });
       }
+    }
+    if (url.pathname === '/api/feedback' && req.method === 'POST') {
+      if (!feedbackLimiter.allow(clientKey(req, trustProxy))) return json(res, 429, { error: 'Too many feedback submissions. Try again later.' });
+      const body = await readBody(req);
+      if (!body || typeof body !== 'object' || !('message' in body) || typeof body.message !== 'string') {
+        throw new HttpError(400, 'Enter feedback between 1 and 2000 characters.');
+      }
+      const message = body.message.trim();
+      if (!message || message.length > 2000 || message.includes('\0')) {
+        throw new HttpError(400, 'Enter feedback between 1 and 2000 characters.');
+      }
+      await store.submitFeedback(message);
+      return json(res, 201, { ok: true });
     }
     if (url.pathname === '/api/rooms' && req.method === 'POST') {
       if (!limiter.allow(clientKey(req, trustProxy))) return json(res, 429, { error: 'Too many new games. Try again later.' });

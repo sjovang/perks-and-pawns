@@ -2,3 +2,5 @@ node_modules/
 dist/
 dist-server/
 *.tsbuildinfo
+scripts/.venv/
+__pycache__/

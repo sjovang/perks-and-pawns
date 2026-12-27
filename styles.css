@@ -16,8 +16,9 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 3px soli
 
 .topbar { min-height: 52px; padding: 0 clamp(20px, 5vw, 72px); display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #52434b; background: #2a242d; }
 .topbar > :focus-visible { outline-offset: 0; }
+.topbar-actions { display: flex; align-items: center; }
 .brand { min-height: 44px; color: inherit; text-decoration: none; display: flex; align-items: center; gap: 11px; }
-.brand-mark { width: 36px; height: 36px; display: grid; place-items: center; color: #342831; background: var(--accent); }
+.brand-mark { width: 36px; height: 36px; display: grid; place-items: center; color: #342831; background: var(--accent); border-radius: 8px; }
 .brand-mark svg { width: 25px; height: 25px; }
 .brand-name { font-size: 16px; font-weight: 700; line-height: 1; letter-spacing: .1em; white-space: nowrap; }
 .brand-name > span { color: var(--accent); }
@@ -44,8 +45,8 @@ main { padding: 28px 20px 56px; }
 .perk-timing { padding: 6px 0 10px; color: #ffcfad; font-size: 14px; font-variant-numeric: tabular-nums; }
 .invite-panel { margin-left: auto; }
 .invite-panel[open] { flex-basis: 100%; margin-bottom: 8px; padding: 0 12px 12px; border: 1px solid #765e62; background: #302830; }
-.invite-panel summary, .board-help summary, .game-details summary { width: fit-content; min-height: 44px; padding: 12px 0; color: #e3cfc3; font-size: 14px; font-weight: 600; cursor: pointer; }
-.invite-panel summary:hover, .board-help summary:hover, .game-details summary:hover { color: #ffcfad; }
+.invite-panel summary, .game-details summary { width: fit-content; min-height: 44px; padding: 12px 0; color: #e3cfc3; font-size: 14px; font-weight: 600; cursor: pointer; }
+.invite-panel summary:hover, .game-details summary:hover { color: #ffcfad; }
 .invite-controls { display: flex; flex-wrap: wrap; gap: 8px; }
 .invite-controls input { min-width: 0; min-height: 44px; flex: 1 1 170px; padding: 8px; color: var(--ink); background: #211d25; border: 1px solid #bc988b; font: 16px var(--mono); }
 .invite-feedback { margin-top: 6px; color: var(--muted); font-size: 14px; }
@@ -149,10 +150,7 @@ h2, p { margin: 0; }
 .hidden-target-marker { position: absolute; inset: 14%; border: 2px dashed #f4cf89; border-radius: 50%; z-index: 2; pointer-events: none; }
 .hidden-target-marker::after { content: "+"; position: absolute; top: -5px; right: -5px; background: #f4cf89; color: #302830; font: bold 13px var(--mono); padding: 0 3px; }
 
-.board-help { margin: 4px 0 8px; }
-.board-help > div { padding-bottom: 12px; color: var(--muted); font-size: 14px; line-height: 1.55; }
-.board-help p + p { margin-top: 6px; }
-.move-log { margin-bottom: 16px; padding: 14px 16px; background: #302830; }
+.move-log { margin: 16px 0; padding: 14px 16px; background: #302830; }
 .move-log h2 { font-size: 15px; }
 .move-log > p { margin-top: 6px; color: var(--muted); font-size: 13px; }
 .move-log-scroll { max-height: 12rem; margin-top: 8px; overflow: auto; }
@@ -181,6 +179,15 @@ h2, p { margin: 0; }
 .info-dialog::backdrop { background: #171219e0; }
 .dialog-close { float: right; background: transparent; border: 1px solid #b3948e; width: 44px; height: 44px; font-size: 23px; line-height: 1; }
 .info-dialog h2 { padding: 6px 0 0; font-size: 26px; letter-spacing: -.03em; }
+.feedback-form { clear: both; display: grid; gap: 8px; padding-top: 16px; }
+.feedback-form > p:first-child { color: #ead9cf; line-height: 1.5; }
+.feedback-form label { margin-top: 8px; font-weight: 700; }
+.feedback-form textarea { width: 100%; resize: vertical; padding: 10px; border: 1px solid #bc988b; background: #211d25; color: var(--ink); font: inherit; line-height: 1.5; }
+.feedback-form textarea:focus-visible { outline: 3px solid #f1bd8f; outline-offset: 3px; }
+.feedback-hint { color: #ead9cf; font-size: 13px; }
+#feedback-status:not(:empty) { color: #ffddbc; line-height: 1.4; }
+.feedback-form .power-confirm { justify-self: start; margin-top: 4px; }
+.feedback-form .power-confirm:disabled { opacity: .72; cursor: wait; }
 .field-manual { clear: both; display: grid; gap: 12px; padding-top: 16px; }
 .field-manual section { border-top: 1px solid #80646a; padding-top: 12px; }
 .field-manual h3 { margin: 0 0 4px; font-size: 16px; }
@@ -237,4 +244,8 @@ h2, p { margin: 0; }
   .power-resume, .power-target-prompt { margin-top: 14px; }
   .power-target-prompt { align-items: start; }
   .power-target-back, .power-resume button, .power-activation button { padding-inline: 8px; }
+}
+@media (max-width: 430px) {
+  .topbar { flex-wrap: wrap; }
+  .topbar .brand { flex-basis: 100%; }
 }

@@ -11,7 +11,7 @@ The beta runs in one resource group in Sweden Central (`swedencentral`):
 | Log Analytics | 30-day retention with a 0.3 GB daily cap. |
 | Budget and alerts (optional) | USD 50 monthly budget (50%, 80% actual; 100% forecast) and a PostgreSQL storage alert, sent to `ALERT_EMAIL`. |
 
-Everything is defined in [`infra/main.bicep`](../infra/main.bicep). `appName` (default `perks-and-pawns`) is the only value used to derive resource names. If you already deployed the beta, retain its original `APP_NAME` to target the existing resources.
+The subscription-scoped deployment stack uses [`infra/stack.bicep`](../infra/stack.bicep) to create the resource group and deploy [`infra/main.bicep`](../infra/main.bicep) into it. `appName` (default `perks-and-pawns`) is used to derive resource names. If you already deployed the beta, retain its original `APP_NAME` and resource group name to target the existing resources.
 
 ## Cost assumptions
 
@@ -21,22 +21,36 @@ Prices and quotas were not checked against a specific subscription. Budget alert
 
 ## One-time setup
 
-1. Create the resource group and register providers:
+The bootstrap task uses your existing Azure CLI and GitHub CLI logins to configure these prerequisites:
+
+```sh
+az login
+gh auth login
+mise run bootstrap-beta -- --subscription <subscription-id> --reviewer <github-username>
+```
+
+Install `mise`, `uv`, Azure CLI and GitHub CLI first. The signed-in Azure user needs permission to create Entra applications, register providers, and assign subscription-wide roles; the GitHub user needs repository administration access. The task prompts for confirmation before changes and securely prompts for missing database passwords. It does not create or overwrite existing secrets or conflicting repository variables. If interrupted after creating an Entra app, rerun with the printed `--client-id`. Existing `beta` environment protections are checked, not overwritten.
+
+On plans that do not support required reviewers for this repository, use `--allow-unreviewed` instead of `--reviewer` only after restricting repository write access. Optionally provide `--repo`, `--resource-group`, or `--app-registration-name`; use `mise run bootstrap-beta -- --help` for all options. Provider registration can take several minutes.
+
+For manual setup:
+
+1. Select the Azure subscription and register providers. The deployment stack creates the resource group; it does not need to exist beforehand.
 
    ```sh
-   az group create -n rg-perks-and-pawns-beta -l swedencentral
-   for ns in Microsoft.App Microsoft.ContainerRegistry Microsoft.DBforPostgreSQL Microsoft.KeyVault Microsoft.Network Microsoft.OperationalInsights Microsoft.Insights Microsoft.Consumption; do az provider register -n $ns; done
+   az account set --subscription <subscription-id>
+   for ns in Microsoft.App Microsoft.ContainerRegistry Microsoft.DBforPostgreSQL Microsoft.KeyVault Microsoft.ManagedIdentity Microsoft.Network Microsoft.OperationalInsights Microsoft.Insights Microsoft.Consumption; do az provider register -n "$ns"; done
    ```
 
-2. Create an Entra app registration (or user-assigned identity) for GitHub Actions with a federated credential for `repo:<owner>/<repo>:environment:beta`, plus one for `repo:<owner>/<repo>:ref:refs/heads/main` (the read-only preview job). Grant it, on the resource group: **Contributor**, **Role Based Access Control Administrator** (the template assigns AcrPull and Key Vault Secrets User to the app identity), and **AcrPush**.
+2. Create an Entra app registration (or user-assigned identity) for GitHub Actions with federated credentials for `repo:<owner>/<repo>:environment:beta` and `repo:<owner>/<repo>:ref:refs/heads/main` (the preview job). Grant it **Contributor**, **Role Based Access Control Administrator**, and **AcrPush** at subscription scope: the identity must create the resource group and subscription stack before a resource-group-scoped assignment could exist. The template assigns AcrPull and Key Vault Secrets User to the app identity.
 3. In the GitHub repository, create the `beta` environment with a required reviewer and restrict it to the `main` branch. Required reviewers on private repositories need GitHub Pro, Team or Enterprise; otherwise make the repository public or limit write access, because anyone who can run workflows on `main` can release.
-4. Add repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP`, optionally `APP_NAME` and `ALERT_EMAIL`, and `beta` environment secrets `POSTGRES_ADMIN_PASSWORD` and `APP_DB_PASSWORD` (long random values, e.g. `openssl rand -base64 32`).
+4. Add repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` (for example `rg-perks-and-pawns-beta`), optionally `APP_NAME` and `ALERT_EMAIL`, and `beta` environment secrets `POSTGRES_ADMIN_PASSWORD` and `APP_DB_PASSWORD` (long random values, e.g. `openssl rand -base64 32`). The preview uses placeholders, not the environment secrets.
 
 ## Releasing
 
 Run **Deploy beta** from the Actions tab on `main`.
 
-1. **preview** shows an infrastructure what-if without changing anything.
+1. **preview** shows a subscription deployment what-if without changing anything. It uses placeholder passwords and previews the foundation phase, not stack detachments or the later image and workload phases.
 2. **deploy** waits for environment approval, then:
    - deploys the foundation (network, database, registry, Key Vault, environment);
    - builds the image and pushes it to the registry, pinned by digest;
@@ -45,6 +59,8 @@ Run **Deploy beta** from the Actions tab on `main`.
    - creates a new revision with no traffic, checks its own URL (`/readyz` and `/`), then moves all traffic to it. If the check fails, traffic stays on the previous revision and the workflow fails.
 
 On the first release the web app is created only after migrations have run, and there is no previous revision to switch from.
+
+The subscription stack uses `detachAll` and no deny assignments. During the foundation phase, existing app and job resources are temporarily detached from stack management and are reattached in the workload phase; they are not deleted. If a release stops between phases, inspect the stack and rerun the release. A standard deployment what-if does not show stack detachments. The database delete lock remains in place independently of stack management.
 
 Migrations must stay backward compatible with the previous release, because the previous revision keeps serving while they run. They are never reversed automatically.
 
@@ -66,4 +82,4 @@ Point-in-time restore covers the last 7 days (configurable up to 35). Finished g
 
 ## Database schema
 
-`games` holds the current versioned JSON snapshot of each game, its revision, status and result. `game_seats` holds a SHA-256 digest of each player's seat token and when it was last used. `game_events` is the ordered history of each game (created, joined, setup, bans, power offers and uses, moves, result). Every accepted action locks its game row and commits the snapshot and its events in one transaction, so concurrent requests cannot overwrite each other.
+`games` holds the current versioned JSON snapshot of each game, its revision, status and result. `game_seats` holds a SHA-256 digest of each player's seat token and when it was last used. `game_events` is the ordered history of each game (created, joined, setup, bans, power offers and uses, moves, result). Every accepted action locks its game row and commits the snapshot and its events in one transaction, so concurrent requests cannot overwrite each other. `feedback` stores submitted messages and their creation times separately; the application role can insert feedback but cannot read it. Feedback is not removed by the game cleanup job.

@@ -17,6 +17,9 @@ concurrency:
 env:
   RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
   APP_NAME: ${{ vars.APP_NAME || 'perks-and-pawns' }}
+  ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
+  STACK_NAME: perks-and-pawns-beta
+  LOCATION: swedencentral
 
 jobs:
   preview:
@@ -30,14 +33,11 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - name: Preview infrastructure changes
-        env:
-          POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
-          APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
         run: |
-          az deployment group what-if -g "$RESOURCE_GROUP" -f infra/main.bicep \
-            -p appName="$APP_NAME" deployWorkloads=false \
-               postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
-               alertEmail="${{ vars.ALERT_EMAIL }}" budgetStartDate="$(date -u +%Y-%m-01)"
+          az deployment sub what-if --location "$LOCATION" -f infra/stack.bicep \
+            -p resourceGroupName="$RESOURCE_GROUP" appName="$APP_NAME" deployWorkloads=false \
+               postgresAdminPassword='PreviewOnly-NotARealPassword1!' appDbPassword='PreviewOnly-NotARealPassword2!' \
+               alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)"
 
   deploy:
     needs: preview
@@ -57,13 +57,16 @@ jobs:
           POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
           APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
         run: |
-          out=$(az deployment group create -g "$RESOURCE_GROUP" -n "foundation-${GITHUB_RUN_NUMBER}" -f infra/main.bicep \
-            -p appName="$APP_NAME" deployWorkloads=false \
+          out=$(az stack sub create --name "$STACK_NAME" --location "$LOCATION" -f infra/stack.bicep \
+            --action-on-unmanage detachAll --deny-settings-mode none --yes \
+            -p resourceGroupName="$RESOURCE_GROUP" appName="$APP_NAME" deployWorkloads=false \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
-               alertEmail="${{ vars.ALERT_EMAIL }}" budgetStartDate="$(date -u +%Y-%m-01)" \
-            --query properties.outputs -o json)
-          echo "registry=$(jq -r .registryName.value <<<"$out")" >> "$GITHUB_OUTPUT"
-          echo "login_server=$(jq -r .registryLoginServer.value <<<"$out")" >> "$GITHUB_OUTPUT"
+               alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" \
+            --query outputs -o json)
+          registry=$(jq -er '.registryName.value | select(type == "string" and length > 0)' <<<"$out")
+          login_server=$(jq -er '.registryLoginServer.value | select(type == "string" and length > 0)' <<<"$out")
+          echo "registry=$registry" >> "$GITHUB_OUTPUT"
+          echo "login_server=$login_server" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - run: az acr login --name "${{ steps.foundation.outputs.registry }}"
@@ -88,13 +91,16 @@ jobs:
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
           # On the first release the app is created after migrations, so its readiness check can pass.
           deploy_app=$([ "$first" = true ] && echo false || echo true)
-          out=$(az deployment group create -g "$RESOURCE_GROUP" -n "workloads-${GITHUB_RUN_NUMBER}" -f infra/main.bicep \
-            -p appName="$APP_NAME" deployWorkloads=true deployApp="$deploy_app" image="$IMAGE" appImage="${current:-$IMAGE}" \
+          out=$(az stack sub create --name "$STACK_NAME" --location "$LOCATION" -f infra/stack.bicep \
+            --action-on-unmanage detachAll --deny-settings-mode none --yes \
+            -p resourceGroupName="$RESOURCE_GROUP" appName="$APP_NAME" deployWorkloads=true deployApp="$deploy_app" image="$IMAGE" appImage="${current:-$IMAGE}" \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
-               alertEmail="${{ vars.ALERT_EMAIL }}" budgetStartDate="$(date -u +%Y-%m-01)" \
-            --query properties.outputs -o json)
-          echo "job=$(jq -r .migrateJobName.value <<<"$out")" >> "$GITHUB_OUTPUT"
-          echo "domain=$(jq -r .environmentDomain.value <<<"$out")" >> "$GITHUB_OUTPUT"
+               alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" \
+            --query outputs -o json)
+          job=$(jq -er '.migrateJobName.value | select(type == "string" and length > 0)' <<<"$out")
+          domain=$(jq -er '.environmentDomain.value | select(type == "string" and length > 0)' <<<"$out")
+          echo "job=$job" >> "$GITHUB_OUTPUT"
+          echo "domain=$domain" >> "$GITHUB_OUTPUT"
 
       - name: Run database migrations
         run: |
@@ -115,10 +121,11 @@ jobs:
           APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
           IMAGE: ${{ steps.workloads.outputs.image }}
         run: |
-          az deployment group create -g "$RESOURCE_GROUP" -n "app-${GITHUB_RUN_NUMBER}" -f infra/main.bicep \
-            -p appName="$APP_NAME" deployWorkloads=true deployApp=true image="$IMAGE" appImage="$IMAGE" \
+          az stack sub create --name "$STACK_NAME" --location "$LOCATION" -f infra/stack.bicep \
+            --action-on-unmanage detachAll --deny-settings-mode none --yes \
+            -p resourceGroupName="$RESOURCE_GROUP" appName="$APP_NAME" deployWorkloads=true deployApp=true image="$IMAGE" appImage="$IMAGE" \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
-               alertEmail="${{ vars.ALERT_EMAIL }}" budgetStartDate="$(date -u +%Y-%m-01)" -o none
+               alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" -o none
 
       - name: Release new revision behind a traffic switch
         if: steps.workloads.outputs.first_release == 'false'
