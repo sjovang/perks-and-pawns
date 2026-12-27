@@ -2,6 +2,8 @@
 
 A browser-based chess variant with fog of war and power-ups. Built with TypeScript and native browser APIs; Vite provides the development server and build.
 
+Typography uses Oxanium for the angular, retro-game interface and DM Mono for board coordinates and data. Both are bundled locally through Fontsource with Latin subsets and swap loading; the app makes no requests to Google Fonts.
+
 ## Getting started
 
 Install Node.js 22.12+. On macOS, install Apple's [`container`](https://github.com/apple/container) CLI and start it with `container system start`. Then run:

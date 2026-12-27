@@ -1,3 +1,5 @@
+import '@fontsource/dm-mono/latin-400.css';
+import '@fontsource/dm-mono/latin-500.css';
 import '../styles.css';
 import { boardBorder, completesPromotion, INITIAL_BOARD_SIZE, pawnStartRow, promotions, type Board, type MoveInput, type Piece, type PieceType, type Side, type Square } from './game';
 import { isAreaPower, previewPowerArea, radarOptions, reconcilePowerStage, type BoardPowerTarget, type PowerStage } from './power-interaction';

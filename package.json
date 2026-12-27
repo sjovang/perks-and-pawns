@@ -24,6 +24,8 @@
     "vitest": "^4.0.0"
   },
   "dependencies": {
+    "@fontsource-variable/oxanium": "^6.0.0",
+    "@fontsource/dm-mono": "^6.0.0",
     "jose": "^6.3.1",
     "obscenity": "^0.4.6",
     "pg": "^8.23.1"
