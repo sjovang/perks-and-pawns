@@ -201,10 +201,11 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const whiteView = (await call(server.url, room, { token: white.token })).body;
     expect(whiteView.board[4][3]).toEqual({ side: 'white', type: 'queen' });
     expect(whiteView.notice).toBe('Move stopped at d4.');
+    expect(whiteView.moves).toEqual([{ side: 'white', from: 'd1', to: 'd4', captureSquare: 'd4', capturedType: 'rook' }]);
     const blackView = (await call(server.url, room, { token: black.token })).body;
     expect(blackView).not.toHaveProperty('move');
     expect(blackView.notice).toBe('');
-    expect(blackView.moves).toEqual([{ side: 'white', from: null, to: null }]);
+    expect(blackView.moves).toEqual([{ side: 'white', from: null, to: null, captureSquare: 'd4', capturedType: 'rook' }]);
   });
 
   it('keeps expansion out until the pool refills and preserves historical move coordinates', async () => {
