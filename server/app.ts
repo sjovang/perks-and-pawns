@@ -91,7 +91,6 @@ function parseAction(value: unknown): MatchAction {
     return { type: 'power', id: action.id, ...(action.target === undefined ? {} : { target: action.target }) };
   }
   if (action.type === 'move') return { type: 'move', ...parseMove(action) };
-  if (action.type === 'claim-draw') return { type: 'claim-draw', ...(action.move === undefined ? {} : { move: parseMove(action.move) }) };
   throw new HttpError(400, 'Invalid action.');
 }
 

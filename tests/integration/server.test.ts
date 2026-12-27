@@ -174,7 +174,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(whiteView.board[0][0]).toBeNull();
     expect(blackView.board[7][0]).toBeNull();
     expect(blackView.board[4][4]).toBeNull();
-    expect(whiteView.moves).toEqual([{ side: 'white', from: 'e2', to: 'e4' }]);
+    expect(whiteView.moves).toEqual([{ side: 'white', from: 'e2', to: 'e4', piece: 'pawn' }]);
     expect(blackView.moves).toEqual([{ side: 'white', from: null, to: null }]);
 
     const events = await db.query('SELECT seq, type, side FROM game_events WHERE game_id = $1 ORDER BY seq', [host.id]);
@@ -234,7 +234,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const whiteView = (await call(server.url, room, { token: white.token })).body;
     expect(whiteView.board[4][3]).toEqual({ side: 'white', type: 'queen' });
     expect(whiteView.notice).toBe('Move stopped at d4.');
-    expect(whiteView.moves).toEqual([{ side: 'white', from: 'd1', to: 'd4', captureSquare: 'd4', capturedType: 'rook' }]);
+    expect(whiteView.moves).toEqual([{ side: 'white', from: 'd1', to: 'd4', piece: 'queen', captureSquare: 'd4', capturedType: 'rook' }]);
     const blackView = (await call(server.url, room, { token: black.token })).body;
     expect(blackView).not.toHaveProperty('move');
     expect(blackView.notice).toBe('');
@@ -274,8 +274,8 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] });
     expect(await triggerOffer(6, { type: 'move', from: [1, 3], to: [3, 3] })).toEqual(['recon', 'expand']);
     const firstMoves = [
-      { side: 'white', from: 'e2', to: 'e4' },
-      { side: 'black', from: null, to: 'd5' },
+      { side: 'white', from: 'e2', to: 'e4', piece: 'pawn' },
+      { side: 'black', from: null, to: 'd5', piece: 'pawn' },
     ];
     expect((await view(white.token)).body.moves).toEqual(firstMoves);
 
@@ -305,14 +305,16 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(blackView.board).toHaveLength(12);
     expect(whiteView.powerUses).toEqual(powerUses);
     expect(blackView.powerUses).toEqual(powerUses);
-    expect(whiteView.moves.slice(0, 3)).toEqual([...firstMoves, { side: 'white', from: 'a2', to: 'a3' }]);
-    expect(blackView.moves[3]).toEqual({ side: 'black', from: 'b7', to: 'b5' });
-    expect(whiteView.moves[4]).toEqual({ side: 'white', from: 'a1', to: '-a1' });
-    expect(whiteView.moves[6]).toEqual({ side: 'white', from: '-a1', to: '-a-2' });
+    expect(whiteView.moves.slice(0, 3)).toEqual([...firstMoves, { side: 'white', from: 'a2', to: 'a3', piece: 'pawn' }]);
+    expect(blackView.moves[3]).toEqual({ side: 'black', from: 'b7', to: 'b5', piece: 'pawn' });
+    expect(whiteView.moves[4]).toEqual({ side: 'white', from: 'a1', to: '-a1', piece: 'rook' });
+    expect(whiteView.moves[6]).toEqual({ side: 'white', from: '-a1', to: '-a-2', piece: 'rook' });
 
     // Old events lack a record of what the opponent saw.
     await db.query(`UPDATE game_events SET payload = payload - 'opponentVisibility' WHERE game_id = $1 AND type = 'move' AND side = 'black'`, [host.id]);
     expect((await view(white.token)).body.moves[1]).toEqual({ side: 'black', from: null, to: null });
+    expect((await view(black.token)).body.moves[1]).toEqual({ side: 'black', from: 'd7', to: 'd5', piece: 'pawn' });
+    await db.query(`UPDATE game_events SET payload = payload - 'piece' WHERE game_id = $1 AND type = 'move' AND side = 'black'`, [host.id]);
     expect((await view(black.token)).body.moves[1]).toEqual({ side: 'black', from: 'd7', to: 'd5' });
   });
 
@@ -335,12 +337,12 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await call(server.url, room, { token: white.token })).body.moves).toEqual([]);
     expect((await act('rook')).status).toBe(200);
     const view = (await call(server.url, room, { token: white.token })).body;
-    expect(view.moves).toEqual([{ side: 'white', from: 'c7', to: 'c8', promotion: 'rook' }]);
+    expect(view.moves).toEqual([{ side: 'white', from: 'c7', to: 'c8', piece: 'pawn', promotion: 'rook' }]);
     expect(view.board[0][2]).toEqual({ side: 'white', type: 'rook' });
     expect((await call(server.url, room, { token: black.token })).body.moves).toEqual([{ side: 'white', from: null, to: null }]);
   });
 
-  it('replays trusted old moves for a declared claim and discloses an incomplete history instead of guessing', async () => {
+  it('replays trusted old moves for an automatic draw and discloses an incomplete history instead of guessing', async () => {
     const server = await startInstance();
     const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
     const room = `/api/rooms/${host.id}`;
@@ -359,6 +361,9 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       const [from, to] = cycle[i % 4];
       await act(i % 2 ? black.token : white.token, { type: 'move', from, to });
     }
+    await db.query(`UPDATE game_events SET payload = payload - 'piece' WHERE game_id = $1 AND type = 'move'`, [host.id]);
+    expect((await view(white.token)).moves[0]).toEqual({ side: 'white', from: 'g1', to: 'f3', piece: 'knight' });
+    expect((await view(black.token)).moves[0]).toEqual({ side: 'white', from: null, to: null });
     await db.query(`UPDATE games SET snapshot = snapshot - 'history' WHERE id = $1`, [host.id]);
     expect(await view(white.token)).not.toHaveProperty('trackingFrom');
     const legacy = (await db.query(`UPDATE games SET snapshot = jsonb_set(snapshot - 'history', '{counts,white}', '5') WHERE id = $1 RETURNING snapshot, revision`, [host.id])).rows[0];
@@ -369,11 +374,43 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(migrated.revision).toBe(legacy.revision + 1);
     legacy.snapshot.counts.white = 4;
     await db.query(`UPDATE games SET snapshot = $2 WHERE id = $1`, [host.id, legacy.snapshot]);
-    await act(black.token, { type: 'claim-draw', move: { from: [2, 5], to: [0, 6] } });
+    await act(black.token, { type: 'move', from: [2, 5], to: [0, 6] });
     const result = await view(white.token);
-    expect(result.moves).toHaveLength(7);
+    expect(result.moves).toHaveLength(8);
     expect(result.result).toEqual({ reason: 'threefold', winner: null });
     expect(result).not.toHaveProperty('history');
+  });
+
+  it('recovers piece types from a legacy Fischer Random game without exposing hidden moves', async () => {
+    const server = await startInstance();
+    const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    const room = `/api/rooms/${host.id}`;
+    const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
+    const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
+    const act = async (token: string, body: unknown) => {
+      expect((await call(server.url, `${room}/action`, { method: 'POST', token, body })).status).toBe(200);
+    };
+    const view = async (token: string) => (await call(server.url, room, { token })).body;
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      await act(host.token, { type: 'setup', interval: 6, variant: 'chess960' });
+    } finally {
+      random.mockRestore();
+    }
+    const { draft } = await view(white.token);
+    await act(white.token, { type: 'ban', id: draft[0] });
+    await act(black.token, { type: 'ban', id: draft[1] });
+    await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] });
+    await act(black.token, { type: 'move', from: [1, 3], to: [3, 3] });
+    await act(white.token, { type: 'move', from: [7, 3], to: [5, 4] });
+    await db.query(`UPDATE game_events SET payload = payload - 'piece' WHERE game_id = $1 AND type = 'move'`, [host.id]);
+
+    expect((await view(white.token)).moves).toEqual([
+      { side: 'white', from: 'e2', to: 'e4', piece: 'pawn' },
+      { side: 'black', from: null, to: 'd5', piece: 'pawn' },
+      { side: 'white', from: 'd1', to: 'e3', piece: 'knight' },
+    ]);
+    expect((await view(black.token)).moves[0]).toEqual({ side: 'white', from: null, to: null });
   });
 
   it('restores used cards from committed events and repairs a legacy pending offer', async () => {

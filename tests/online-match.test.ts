@@ -286,7 +286,7 @@ describe('multiplayer match', () => {
     expect(game.toSnapshot()).toEqual(before);
     const events = game.act('white', { type: 'move', from: [6, 4], to: [4, 4] });
     expect(events).toEqual([{
-      type: 'move', side: 'white', from: [6, 4], requested: [4, 4], to: [4, 4], capture: null, promoted: false,
+      type: 'move', side: 'white', from: [6, 4], requested: [4, 4], to: [4, 4], piece: 'pawn', capture: null, promoted: false,
       opponentVisibility: { from: false, to: false },
     }]);
   });

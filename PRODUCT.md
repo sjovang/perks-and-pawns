@@ -24,7 +24,7 @@ Players connect to the same server in separate browsers. The interface presents 
 
 ## Capabilities and Constraints
 
-- Private two-player games with Standard or Chess960 starts, promotion choices, checkmate, stalemate, draw claims, draw agreements and automatic draws.
+- Private two-player games with Standard or Chess960 starts, promotion choices, checkmate, stalemate, draw agreements and automatic draws.
 - Fog of war limits each player's visibility around their own pieces.
 - Players ban two power-ups before a game and choose between two playable powers at a configurable move interval. Both players are notified when the shared pool resets.
 - The first visual direction is retro pixel art, but the project is early and the interface is open to substantial redesign.

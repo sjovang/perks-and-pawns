@@ -83,17 +83,18 @@ test('records checkmate after a legal move', () => {
   expect(next.events.at(-1)).toMatchObject({ type: 'finished', winner: 'white', reason: 'checkmate' });
 });
 
-test('supports explicit promotion and claims without changing the source position', () => {
+test('records the move that automatically draws and resets the clock for a promotion', () => {
   const match = playing();
   match.board[1][2] = { side: 'white', type: 'pawn' };
   match.board[0][2] = null;
   match.history.halfmoves = 99;
-  const claimed = applyMatchAction(match, 'white', { type: 'claim-draw', move: { from: [7, 6], to: [5, 5] } }, now);
-  expect(claimed.result).toEqual({ winner: null, reason: 'fifty-move' });
-  expect(claimed.board).toEqual(match.board);
+  const drawn = applyMatchAction(match, 'white', { type: 'move', from: [7, 6], to: [5, 5] }, now);
+  expect(drawn.result).toEqual({ winner: null, reason: 'fifty-move' });
+  expect(drawn.events.slice(-2)).toMatchObject([{ type: 'move', to: [5, 5] }, { type: 'finished', reason: 'fifty-move' }]);
   const promoted = applyMatchAction(match, 'white', { type: 'move', from: [1, 2], to: [0, 2], promotion: 'knight' }, now);
   expect(promoted.board[0][2]).toEqual({ side: 'white', type: 'knight' });
   expect(promoted.history.halfmoves).toBe(0);
+  expect(promoted.result).toBeNull();
   expect(match.board[1][2]?.type).toBe('pawn');
 });
 

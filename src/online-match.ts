@@ -1,11 +1,12 @@
-import { chess960BackRank, type Piece, type Variant, hiddenAttacks, hiddenAttackTargets, hiddenThreats, inCheck, initialBoard, legalMoves, moveOptions, other, visibleSquares, type Board, type MoveInput, type Promotion, type Side, type Square } from './game';
+import { boardBorder, chess960BackRank, chess960BackRanks, type Piece, type Variant, hiddenAttacks, hiddenAttackTargets, hiddenThreats, inCheck, initialBoard, legalMoves, moveOptions, other, visibleSquares, type Board, type MoveInput, type Promotion, type Side, type Square } from './game';
 import { applyPower, boardTargets, isPowerDue, matchPowerIds, powerOfferPool, sample, squareName, type CapturedPawn, type PowerId, type PowerState } from './powerups';
-import { adjudicate, canOfferDraw, claimDraw, playMove, positionKey, recordPower, resignation, startHistory, type DrawHistory, type Result } from './rules';
+import { adjudicate, canOfferDraw, playMove, positionKey, recordPower, resignation, startHistory, type DrawHistory, type Result } from './rules';
 
 type Phase = 'setup' | 'ban' | 'choice' | 'playing' | 'over';
 export type MatchResult = Result;
 export type MoveEvent = {
   type: 'move'; side: Side; from: Square; requested: Square; to: Square;
+  piece?: Piece['type'];
   capture: { side: Side; type: Piece['type']; square: Square } | null; promoted: boolean;
   castled?: boolean; promotion?: Promotion;
   opponentVisibility?: { from: boolean; to: boolean };
@@ -38,7 +39,6 @@ export type MatchAction =
   | { type: 'ban'; id: PowerId }
   | { type: 'power'; id: PowerId; target?: string }
   | ({ type: 'move' } & MoveInput)
-  | { type: 'claim-draw'; move?: MoveInput }
   | { type: 'concede' }
   | { type: 'offer-draw' }
   | { type: 'respond-draw'; accept: boolean };
@@ -193,11 +193,6 @@ export class Match {
     }
     if (this.drawOffer && this.drawOffer !== side) throw new Error('Respond to the draw offer first.');
     if (side !== this.turn) throw new Error('It is not your turn.');
-    if (action.type === 'claim-draw' && active && (!action.move || this.phase === 'playing')) {
-      const reason = claimDraw(this, this.history, action.move, this.fogOfWar ? this.reveal : undefined);
-      this.finish({ winner: null, reason });
-      return;
-    }
     if (action.type === 'offer-draw' && this.mayOffer(side)) {
       this.drawOffer = side;
       this.events.push({ type: 'draw-offer', side });
@@ -225,7 +220,7 @@ export class Match {
       const sawOrigin = !this.fogOfWar || (!this.board[fromRow]?.[fromCol]?.concealed && visibleSquares(this.board, opponent).has(action.from.join(',')));
       const { move: result, destination } = playMove(this, this.history, action, this.fogOfWar ? this.reveal : undefined);
       this.events.push({
-        type: 'move', side, from: [...action.from], requested: [...action.to], to: [...result.to], promoted: !!action.promotion,
+        type: 'move', side, from: [...action.from], requested: [...action.to], to: [...result.to], piece: result.piece.type, promoted: !!action.promotion,
         ...(action.promotion ? { promotion: action.promotion } : {}),
         ...(result.rook ? { castled: true } : {}),
         capture: result.capture ? { side: result.capture.piece.side, type: result.capture.piece.type, square: [...result.capture.square] } : null,
@@ -298,45 +293,90 @@ function powerAlreadyPlayed({ phase, rewarded, counts, turn }: MatchSnapshot): b
   return phase === 'playing' && rewarded[turn] > 0 && rewarded[turn] === counts[turn];
 }
 
+function replayHistory(snapshot: MatchSnapshot, events: readonly MatchEvent[], board: Board, finalPosition: string, tryingBackRank = false) {
+  const position = { board, turn: 'white' as Side, captured: [] as CapturedPawn[], banned: snapshot.banned };
+  const history = startHistory(position);
+  const counts = { white: 0, black: 0 };
+  const powers = { white: 0, black: 0 };
+  const pieces: Piece['type'][] = [];
+  try {
+    for (const event of events) {
+      if (event.type !== 'power' && event.type !== 'move') continue;
+      if (event.side !== position.turn) throw new Error('Incomplete turn history.');
+      if (event.type === 'power') {
+        const state = applyPower({ ...position, reveal: new Set(), message: '', fogOfWar: snapshot.fogOfWar }, event.side, event.power, event.target);
+        position.board = state.board;
+        position.captured = state.captured;
+        recordPower(history, event.power);
+        powers[event.side]++;
+      } else {
+        const { move } = playMove(position, history, {
+          from: event.from, to: event.castled ? event.requested : event.to,
+          promotion: event.promotion ?? (event.promoted ? 'queen' : undefined),
+        });
+        if (move.to.join() !== event.to.join() || (event.piece && event.piece !== move.piece.type) ||
+            (event.castled && !move.rook) || (event.capture !== undefined && (
+              event.capture?.type !== move.capture?.piece.type || event.capture?.side !== move.capture?.piece.side ||
+              event.capture?.square.join() !== move.capture?.square.join()))) {
+          throw new Error('Inconsistent move history.');
+        }
+        pieces.push(move.piece.type);
+        counts[event.side]++;
+      }
+    }
+    if (positionKey(position) === finalPosition && counts.white === snapshot.counts.white && counts.black === snapshot.counts.black) {
+      return { history, powers, pieces };
+    }
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    if (!tryingBackRank) console.warn('Legacy game history could not be replayed.', error.name);
+  }
+}
+
+function hasCompleteHistory(snapshot: MatchSnapshot, events: readonly MatchEvent[]) {
+  const setup = events.find(event => event.type === 'setup');
+  return !!setup && (setup.variant ?? 'standard') === (snapshot.variant ?? 'standard') &&
+    events.filter(event => event.type === 'move').length === snapshot.counts.white + snapshot.counts.black;
+}
+
+export function recoverMovePieces(snapshot: MatchSnapshot, events: readonly MatchEvent[]) {
+  if (!hasCompleteHistory(snapshot, events)) return;
+  const finalPosition = positionKey(snapshot);
+  if (snapshot.variant !== 'chess960') return replayHistory(snapshot, events, initialBoard(), finalPosition)?.pieces;
+
+  // Old setup events didn't store the random rank. Castling rights identify original pieces
+  // that never moved; any remaining compatible starts must agree before we label a move.
+  const border = boardBorder(snapshot.board.length);
+  const fixed: [number, Piece['type']][] = [];
+  for (const row of [border, snapshot.board.length - 1 - border]) {
+    snapshot.board[row].slice(border, snapshot.board.length - border).forEach((piece, file) => {
+      if (piece?.castleEligible) fixed.push([file, piece.type]);
+    });
+  }
+  let consensus: (Piece['type'] | undefined)[] | undefined;
+  for (const rank of chess960BackRanks()) {
+    if (fixed.some(([file, type]) => rank[file] !== type)) continue;
+    const replay = replayHistory(snapshot, events, initialBoard(rank), finalPosition, true);
+    if (!replay) continue;
+    if (!consensus) consensus = replay.pieces;
+    else for (let i = 0; i < consensus.length; i++) {
+      if (consensus[i] !== replay.pieces[i]) consensus[i] = undefined;
+    }
+  }
+  if (!consensus) console.warn('Legacy Fischer Random history did not match any starting rank.');
+  return consensus;
+}
+
 function recoverHistory(snapshot: MatchSnapshot, events: readonly MatchEvent[]): DrawHistory {
   const ply = snapshot.counts.white + snapshot.counts.black;
   const start = startHistory(snapshot);
-  if (snapshot.phase !== 'playing' && snapshot.phase !== 'choice' || !ply) return start;
-  const setup = events.find(event => event.type === 'setup');
-  // Old Chess960 setup events didn't store the randomly selected back rank.
-  if (setup && (setup.variant ?? 'standard') === 'standard' && (snapshot.variant ?? 'standard') === 'standard' &&
-      events.filter(event => event.type === 'move').length === ply) {
-    const position = { board: initialBoard(), turn: 'white' as Side, captured: [] as CapturedPawn[], banned: snapshot.banned };
-    const history = startHistory(position);
-    const counts = { white: 0, black: 0 };
-    const powers = { white: 0, black: 0 };
-    try {
-      for (const event of events) {
-        if (event.type !== 'power' && event.type !== 'move') continue;
-        if (event.side !== position.turn) throw new Error('Incomplete turn history.');
-        if (event.type === 'power') {
-          const state = applyPower({ ...position, reveal: new Set(), message: '', fogOfWar: snapshot.fogOfWar }, event.side, event.power, event.target);
-          position.board = state.board;
-          position.captured = state.captured;
-          recordPower(history, event.power);
-          powers[event.side]++;
-        } else {
-          const { move } = playMove(position, history, {
-            from: event.from, to: event.castled ? event.requested : event.to,
-            promotion: event.promotion ?? (event.promoted ? 'queen' : undefined),
-          });
-          if (move.to.join() !== event.to.join()) throw new Error('Inconsistent move history.');
-          counts[event.side]++;
-        }
-      }
-      if (positionKey(position) === start.last && (['white', 'black'] as const).every(side =>
-        counts[side] === snapshot.counts[side] && powers[side] + Number(snapshot.phase === 'choice' && side === snapshot.turn)
-          === snapshot.rewarded[side] / snapshot.interval)) return history;
-    } catch (error) {
-      if (!(error instanceof Error)) throw error;
-      console.warn('Legacy game history could not be replayed; starting draw tracking at migration.', error.name);
-    }
+  if ((snapshot.phase === 'playing' || snapshot.phase === 'choice') && ply && snapshot.variant !== 'chess960' && hasCompleteHistory(snapshot, events)) {
+    const replay = replayHistory(snapshot, events, initialBoard(), start.last);
+    if (replay && (['white', 'black'] as const).every(side =>
+      replay.powers[side] + Number(snapshot.phase === 'choice' && side === snapshot.turn)
+        === snapshot.rewarded[side] / snapshot.interval)) return replay.history;
   }
+  if (snapshot.phase !== 'playing' && snapshot.phase !== 'choice' || !ply) return start;
   start.trackingFrom = ply;
   if (powerAlreadyPlayed(snapshot)) {
     // The first trustworthy position and quiet clock start after this turn's regular move.

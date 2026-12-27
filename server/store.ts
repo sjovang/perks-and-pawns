@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { latestSchemaVersion } from './db';
 import { rateGame, type RatingRecord } from './rating';
-import { Match, type MatchAction, type MatchEvent, type MatchResult, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
+import { Match, recoverMovePieces, type MatchAction, type MatchEvent, type MatchResult, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
 import { INITIAL_BOARD_SIZE, PromotionRequired, type Promotion, type Side } from '../src/game';
 import { squareName, type PowerId } from '../src/powerups';
 
@@ -17,6 +17,7 @@ const PRESENCE = '15 seconds';
 /** Heartbeat writes are coalesced so the 1.5-second polling does not write on every request. */
 const SEAT_HEARTBEAT = '5 seconds';
 const GAME_HEARTBEAT = '60 seconds';
+const LEGACY_PIECE_CACHE_SIZE = 64;
 /** A game's start time as UTC ISO text with microseconds; JavaScript dates would drop the precision history cursors need. */
 const startedAtText = `to_char(g.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
@@ -28,6 +29,7 @@ type EventRow = { type: string; side?: Side | null } & Record<string, unknown>;
 
 export type MoveLogEntry = {
   side: Side; from: string | null; to: string | null;
+  piece?: MoveEvent['piece'];
   promotion?: Promotion; castled?: boolean;
   captureSquare?: string; capturedType?: NonNullable<MoveEvent['capture']>['type'];
 };
@@ -69,7 +71,7 @@ function restore(snapshot: MatchSnapshot, history: HistoryEvent[]) {
   return Match.fromSnapshot(snapshot, used, history);
 }
 
-function gameLog(events: HistoryEvent[], side: Side) {
+function gameLog(events: HistoryEvent[], side: Side, legacyPieces?: ReturnType<typeof recoverMovePieces>) {
   const moves: MoveLogEntry[] = [];
   const powerUses: PowerLogEntry[] = [];
   let boardSize = INITIAL_BOARD_SIZE;
@@ -81,11 +83,15 @@ function gameLog(events: HistoryEvent[], side: Side) {
       continue;
     }
     const own = event.side === side;
+    const fromVisible = own || event.opponentVisibility?.from;
+    const toVisible = own || event.opponentVisibility?.to;
+    const piece = event.piece ?? legacyPieces?.[moves.length] ?? (event.promoted ? 'pawn' : event.castled ? 'king' : undefined);
     moves.push({
       side: event.side,
-      from: own || event.opponentVisibility?.from ? squareName(boardSize, ...event.from) : null,
-      to: own || event.opponentVisibility?.to ? squareName(boardSize, ...event.to) : null,
-      ...(event.promoted && (own || event.opponentVisibility?.to) ? { promotion: event.promotion ?? 'queen' } : {}),
+      from: fromVisible ? squareName(boardSize, ...event.from) : null,
+      to: toVisible ? squareName(boardSize, ...event.to) : null,
+      ...(piece && (fromVisible || toVisible) ? { piece } : {}),
+      ...(event.promoted && toVisible ? { promotion: event.promotion ?? 'queen' } : {}),
       ...(event.castled && (own || (event.opponentVisibility?.from && event.opponentVisibility.to)) ? { castled: true } : {}),
       // Capture feedback describes the piece taken or lost, never the hidden attacker.
       ...(event.capture && (own || event.capture.side === side)
@@ -96,7 +102,22 @@ function gameLog(events: HistoryEvent[], side: Side) {
 }
 
 export class GameStore {
+  private readonly legacyPieceCache = new Map<string, { revision: number; pieces: ReturnType<typeof recoverMovePieces> }>();
+
   constructor(private readonly pool: pg.Pool) {}
+
+  private legacyMovePieces(id: string, revision: number, snapshot: MatchSnapshot, events: HistoryEvent[]) {
+    if (!events.some(event => event.type === 'move' && !event.piece)) return;
+    const cached = this.legacyPieceCache.get(id);
+    if (cached?.revision === revision) return cached.pieces;
+    const pieces = recoverMovePieces(snapshot, events);
+    if (!cached && this.legacyPieceCache.size >= LEGACY_PIECE_CACHE_SIZE) {
+      const oldest = this.legacyPieceCache.keys().next();
+      if (!oldest.done) this.legacyPieceCache.delete(oldest.value);
+    }
+    this.legacyPieceCache.set(id, { revision, pieces });
+    return pieces;
+  }
 
   async submitFeedback(message: string): Promise<void> {
     await this.pool.query('INSERT INTO feedback (id, message) VALUES ($1, $2)', [randomUUID(), message]);
@@ -289,7 +310,7 @@ export class GameStore {
     const { white, black } = players;
     return {
       ...match.view(row.side),
-      ...gameLog(row.history, row.side),
+      ...gameLog(row.history, row.side, this.legacyMovePieces(id, row.revision, row.snapshot, row.history)),
       host: row.host, joined: row.joined, online: row.online, players,
       rated: row.snapshot.phase === 'over' ? row.players.some(player => player.rated)
         : !!white && !!black && white.username !== black.username,

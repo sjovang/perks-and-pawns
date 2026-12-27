@@ -23,7 +23,7 @@ function captureLastRook(material: ('bishop' | 'knight')[], allowDecoy = false) 
   return game;
 }
 
-// FIDE Laws of Chess, Articles 5 and 9. Exercise the actual match API, not hypothetical draw claims.
+// Exercise the match API with the variant's automatic draw thresholds.
 describe.each([
   { name: 'bare kings', material: [] },
   { name: 'king and bishop vs king', material: ['bishop'] },
@@ -111,25 +111,20 @@ it('rejects a premature agreement without creating an offer', () => {
   expect(game.result).toBeNull();
 });
 
-it('claims threefold on a declared move without playing it, or on the current position after reconnect', () => {
+it('automatically draws on the third occurrence, including the starting position and after reconnect', () => {
   const game = playing();
   const cycle: [Square, Square][] = [[[7,6],[5,5]], [[0,6],[2,5]], [[5,5],[7,6]], [[2,5],[0,6]]];
   for (let ply = 0; ply < 7; ply++) {
     const [from, to] = cycle[ply % 4];
     game.act(game.turn, { type: 'move', from, to });
   }
-  const before = game.toSnapshot();
-  expect(() => game.act('black', { type: 'claim-draw' })).toThrow();
-  expect(() => game.act('black', { type: 'claim-draw', move: { from: [2, 5], to: [4, 4] } })).toThrow();
-  expect(game.toSnapshot()).toEqual(before);
-  const last = { from: cycle[3][0], to: cycle[3][1] };
-  const declared = Match.fromSnapshot(before);
-  expect(declared.act('black', { type: 'claim-draw', move: last })).toEqual([{ type: 'finished', winner: null, reason: 'threefold' }]);
-  expect(declared.board).toEqual(before.board);
-  expect(declared.toSnapshot().history).toEqual(before.history);
-  game.act('black', { type: 'move', ...last });
+  expect(game.result).toBeNull();
   const restored = Match.fromSnapshot(game.toSnapshot());
-  restored.act('white', { type: 'claim-draw' });
+  const [from, to] = cycle[3];
+  expect(restored.act('black', { type: 'move', from, to })).toEqual([
+    expect.objectContaining({ type: 'move', from, to }),
+    { type: 'finished', winner: null, reason: 'threefold' },
+  ]);
   expect(restored.result?.reason).toBe('threefold');
 });
 
@@ -182,33 +177,12 @@ it.each([true, false])('counts a Decoy capture but not passive expiry as a clock
   expect(game.captured).toEqual([]);
 });
 
-it('does not spend an expiring effect or a promotion choice on a failed declared move', () => {
-  const game = playing();
-  game.board[1][1] = { type: 'pawn', side: 'white' };
-  game.board[0][1] = null;
-  game.board[1][5]!.fortified = true;
-  const before = game.toSnapshot();
-  expect(() => game.act('white', { type: 'claim-draw', move: { from: [1, 1], to: [0, 1] } })).toThrow(/promote/);
-  expect(() => game.act('white', { type: 'claim-draw', move: { from: [1, 1], to: [0, 1], promotion: 'rook' } })).toThrow(/claim/);
-  expect(game.toSnapshot()).toEqual(before);
-});
-
-it('claims 100 quiet half-moves at or by the next move, but not after a pawn move', () => {
+it('resets the clock instead of drawing when the 100th half-move is a pawn move', () => {
   const saved = playing().toSnapshot();
   saved.history!.halfmoves = 99;
   const game = Match.fromSnapshot(saved);
-  const knight = { from: [7, 6] as Square, to: [5, 5] as Square };
-  expect(() => game.act('white', { type: 'claim-draw' })).toThrow();
-  expect(() => game.act('white', { type: 'claim-draw', move: { from: [6, 0], to: [5, 0] } })).toThrow();
-  const trial = Match.fromSnapshot(saved);
-  trial.act('white', { type: 'claim-draw', move: knight });
-  expect(trial.result?.reason).toBe('fifty-move');
-  game.act('white', { type: 'move', ...knight });
+  game.act('white', { type: 'move', from: [6, 0], to: [5, 0] });
   expect(game.result).toBeNull();
-  const after = Match.fromSnapshot(game.toSnapshot());
-  after.act('black', { type: 'claim-draw' });
-  expect(after.result?.reason).toBe('fifty-move');
-  game.act('black', { type: 'move', from: [1, 0], to: [2, 0] });
   expect(game.toSnapshot().history?.halfmoves).toBe(0);
 });
 
@@ -218,7 +192,7 @@ it('persists a pending clock reset across a power and reconnect without recordin
   snapshot.banned = ['expand', 'decoy'];
   snapshot.offered = ['field-promotion', 'fortify'];
   snapshot.board[3][0] = { side: 'white', type: 'pawn' };
-  snapshot.history = { ...startHistory(snapshot), halfmoves: 149 };
+  snapshot.history = { ...startHistory(snapshot), halfmoves: 99 };
   const game = Match.fromSnapshot(snapshot);
   game.act('white', { type: 'power', id: 'field-promotion', target: '3,0' });
   expect(game.toSnapshot().history?.positions).toEqual(snapshot.history.positions);
@@ -247,38 +221,19 @@ it('waits for the regular move when upgrading an old game after Field Promotion'
   expect(Object.values(restored.toSnapshot().history!.positions)).toEqual([1]);
 });
 
-it('gives mate priority on the 150th quiet half-move', () => {
+it('gives mate priority on the 100th quiet half-move', () => {
   const game = playing();
   game.act('white', { type: 'move', from: [6, 5], to: [5, 5] });
   game.act('black', { type: 'move', from: [1, 4], to: [3, 4] });
   game.act('white', { type: 'move', from: [6, 6], to: [4, 6] });
   const saved = game.toSnapshot();
-  saved.history!.halfmoves = 149;
+  saved.history!.halfmoves = 99;
   const trial = Match.fromSnapshot(saved);
   trial.act('black', { type: 'move', from: [0, 3], to: [4, 7] });
   expect(trial.result).toEqual({ winner: 'black', reason: 'checkmate' });
 });
 
-describe('fivefold repetition', () => {
-  let game: Match;
-  beforeAll(() => {
-    game = playing();
-    for (let cycle = 0; cycle < 4; cycle++) {
-      expect(game.result).toBeNull();
-      game.act('white', { type: 'move', from: [7, 6], to: [5, 5] });
-      game.act('black', { type: 'move', from: [0, 6], to: [2, 5] });
-      game.act('white', { type: 'move', from: [5, 5], to: [7, 6] });
-      game.act('black', { type: 'move', from: [2, 5], to: [0, 6] });
-    }
-    expect(game.counts).toEqual({ white: 8, black: 8 });
-  });
-
-  it('automatically draws on the fifth occurrence including the starting position', () => {
-    expect(game.result).toEqual({ winner: null, reason: 'fivefold' });
-  });
-});
-
-describe('75 moves by each player without a pawn move or capture', () => {
+describe('50 moves by each player without a pawn move or capture', () => {
   let game: Match;
   beforeAll(() => {
     game = new Match();
@@ -296,7 +251,8 @@ describe('75 moves by each player without a pawn move or capture', () => {
       white: [[7,3], [7,4], [7,5], [7,6], [7,7], [6,7], [6,6], [6,5], [6,4], [6,3]],
       black: [[0,3], [0,4], [0,5], [0,6], [1,6], [1,5], [1,4], [1,3]],
     };
-    for (let ply = 0; ply < 150; ply++) {
+    for (let ply = 0; ply < 100; ply++) {
+      expect(game.result).toBeNull();
       const side = game.turn;
       if (game.phase === 'choice') {
         const id = game.offered[0];
@@ -306,10 +262,10 @@ describe('75 moves by each player without a pawn move or capture', () => {
       const [move] = game.act(side, { type: 'move', from: path[index], to: path[(index + 1) % path.length] });
       expect(move).toMatchObject({ type: 'move', capture: null });
     }
-    expect(game.counts).toEqual({ white: 75, black: 75 });
+    expect(game.counts).toEqual({ white: 50, black: 50 });
   });
 
   it('automatically draws without a claim', () => {
-    expect(game.result).toEqual({ winner: null, reason: 'seventy-five-move' });
+    expect(game.result).toEqual({ winner: null, reason: 'fifty-move' });
   });
 });

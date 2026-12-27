@@ -22,40 +22,24 @@ function element<T extends Element>(selector: string): T {
 const boardElement = element<HTMLDivElement>('#board');
 const boardViewport = element<HTMLDivElement>('#board-viewport');
 const boardFrame = element<HTMLDivElement>('#board-frame');
-const boardRanks = element<HTMLDivElement>('#board-ranks');
-const boardFiles = element<HTMLDivElement>('#board-files');
+const boardRanks = boardFrame.querySelectorAll<HTMLDivElement>('.board-ranks');
+const boardFiles = boardFrame.querySelectorAll<HTMLDivElement>('.board-files');
+const leftBoardRanks = element<HTMLDivElement>('.board-ranks-left');
 const boardTools = element<HTMLDivElement>('#board-tools');
 const precisionButton = element<HTMLButtonElement>('#board-precision');
 const precisionHint = element<HTMLParagraphElement>('#board-precision-hint');
 const moveLayer = element<HTMLDivElement>('#board-move-layer');
 const moveFeedback = element<HTMLParagraphElement>('#board-move-feedback');
-const soundToggle = element<HTMLButtonElement>('#game-sound');
-const soundPreference = 'night-gambit:game-sound';
-let soundEnabled = localStorage.getItem(soundPreference) !== 'off';
-const gameSound = new GameSound(soundEnabled);
-soundToggle.setAttribute('aria-pressed', String(soundEnabled));
-soundToggle.addEventListener('click', () => {
-  soundEnabled = !soundEnabled;
-  soundToggle.setAttribute('aria-pressed', String(soundEnabled));
-  gameSound.setEnabled(soundEnabled);
-  gameSound.unlock();
-  try {
-    localStorage.setItem(soundPreference, soundEnabled ? 'on' : 'off');
-  } catch (error) {
-    console.warn('Could not save the game sound preference', error);
-  }
-});
+const gameSound = new GameSound();
 for (const event of ['click', 'keydown']) {
   document.addEventListener(event, event => {
-    if (event.isTrusted && event.target !== soundToggle) gameSound.unlock();
+    if (event.isTrusted) gameSound.unlock();
   }, { capture: true });
 }
 const precisionSquareWidth = 48;
 const dialog = element<HTMLDialogElement>('#info-dialog');
 const drawDialog = element<HTMLDialogElement>('#draw-dialog');
-const claimDialog = element<HTMLDialogElement>('#claim-dialog');
 const promotionDialog = element<HTMLDialogElement>('#promotion-dialog');
-const claimDrawButton = element<HTMLButtonElement>('#claim-draw');
 const offerControl = element<HTMLElement>('#offer-control');
 const concedeDialog = element<HTMLDialogElement>('#concede-dialog');
 const reconnectLink = element<HTMLInputElement>('#reconnect-link');
@@ -100,7 +84,6 @@ let selected: Square | null;
 let possibleMoves: Square[];
 let lastMove: Square[];
 let gameOver: boolean;
-let declaringMove = false;
 let moveNotice: string;
 let banned: PowerId[];
 let draft: PowerId[];
@@ -193,9 +176,7 @@ function clearInteraction() {
   possibleMoves = [];
   lastMove = [];
   resetPowerTarget();
-  declaringMove = false;
   if (promotionDialog.open) promotionDialog.close();
-  if (claimDialog.open) claimDialog.close();
   if (powerDialog.open) powerDialog.close();
 }
 
@@ -210,6 +191,25 @@ function resetNotice(view: PlayerView) {
   return `${count} Both bans still apply.`;
 }
 
+function renderPowerCard(card: HTMLElement, id: PowerId, power = powerDetails(id)) {
+  card.classList.add('power-card');
+  const art = document.createElementNS(svgNamespace, 'svg');
+  art.classList.add('power-card-art');
+  art.setAttribute('aria-hidden', 'true');
+  const illustration = document.createElementNS(svgNamespace, 'use');
+  illustration.setAttribute('href', `/power-art.svg#${'art' in power ? power.art : id}`);
+  art.append(illustration);
+  const heading = document.createElement('span');
+  heading.className = 'power-card-heading';
+  const title = document.createElement('strong');
+  title.textContent = power.name;
+  heading.append(title);
+  const description = document.createElement('span');
+  description.textContent = power.description;
+  card.append(art, heading, description);
+  return { heading, description };
+}
+
 function renderPowerChoice(stage: PowerStage) {
   const banning = stage.kind === 'ban';
   banConfirm.hidden = !banning;
@@ -220,23 +220,11 @@ function renderPowerChoice(stage: PowerStage) {
     banning ? 'Compare the five powers, then confirm one to remove from this game.' : 'Choose one power to use before making your regular move.');
   setText(element('#power-reset'), banning || !remote ? '' : resetNotice(remote));
   for (const id of banning ? draft : offered) {
-    const power = powerDetails(id);
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'power-card';
     button.dataset.power = id;
     button.disabled = banning && banned.includes(id);
-    const art = document.createElementNS(svgNamespace, 'svg');
-    art.classList.add('power-card-art');
-    art.setAttribute('aria-hidden', 'true');
-    const illustration = document.createElementNS(svgNamespace, 'use');
-    illustration.setAttribute('href', `/power-art.svg#${'art' in power ? power.art : id}`);
-    art.append(illustration);
-    const heading = document.createElement('span');
-    heading.className = 'power-card-heading';
-    const title = document.createElement('strong');
-    title.textContent = power.name;
-    heading.append(title);
+    const { heading } = renderPowerCard(button, id);
     if (banning) {
       const badge = document.createElement('span');
       badge.className = 'power-card-state';
@@ -247,9 +235,6 @@ function renderPowerChoice(stage: PowerStage) {
       }
       heading.append(badge);
     }
-    const description = document.createElement('span');
-    description.textContent = power.description;
-    button.append(art, heading, description);
     button.addEventListener('click', () => {
       if (powerStage !== stage || stage.mode !== 'dialog' || stage.pending || sending) return;
       if (banning) {
@@ -481,14 +466,13 @@ function roomStatus(view: PlayerView): [heading: string, detail: string] {
       checkmate: 'By checkmate.', stalemate: 'By stalemate.', concession: 'By concession.', agreement: 'By agreement.',
       resignation: 'By resignation.', 'dead-position': 'Neither player can checkmate.',
       'no-mating-potential': 'The remaining player cannot checkmate.',
-      threefold: 'Threefold repetition claimed.', fivefold: 'Fivefold repetition.',
-      'fifty-move': 'The 50-move rule was claimed.', 'seventy-five-move': 'By the 75-move rule.',
+      threefold: 'Threefold repetition.', fivefold: 'Fivefold repetition.',
+      'fifty-move': 'By the 50-move rule.', 'seventy-five-move': 'By the 75-move rule.',
     }[result.reason]];
   }
   if (view.phase === 'choice') return ownTurn
     ? [phase === 'target' ? 'Pick a target for your perk' : 'Choose a perk', view.checked ? 'Your king is in check. Perks come before your move.' : 'Use it before your regular move.']
     : [`${opponent} is choosing a perk`, 'Their regular move comes next.'];
-  if (ownTurn && declaringMove) return ['Declare a move', moveNotice || 'Choose a move for your draw claim.'];
   if (ownTurn && view.checked) return ['Your king is in check', moveNotice || view.notice || 'Make a move that gets your king to safety.'];
   if (ownTurn) return ['Your move', moveNotice || view.notice || (selected ? 'Choose a highlighted destination.' : 'Select a piece to see its possible moves.')];
   return [`${opponent} to move`, moveNotice];
@@ -504,16 +488,13 @@ function renderRoomStatus(view: PlayerView) {
   perk.hidden = moves === null;
   setText(perk, moves === null ? '' : moves > 0 ? `Your next perk · ${moves} ${moves === 1 ? 'move' : 'moves'} left`
     : view.phase === 'choice' && view.side === view.turn ? 'Your perk is ready' : 'Your perk is due next turn');
-  setText(element('#power-summary'), `Each player bans one card. A perk is due every ${view.interval} completed moves per player.`);
   const activeMatch = view.joined && view.phase !== 'over';
   element<HTMLElement>('#reconnect').hidden = !activeMatch || view.online;
   element<HTMLElement>('#match-actions').hidden = !activeMatch;
-  offerDrawButton.disabled = !view.canOfferDraw || declaringMove;
+  offerDrawButton.disabled = !view.canOfferDraw;
   offerControl.tabIndex = offerDrawButton.disabled ? 0 : -1;
-  setText(element('#offer-tip'), declaringMove ? 'Cancel your claim to offer a draw.' : view.drawOffer ? 'A draw offer is pending.'
+  setText(element('#offer-tip'), view.drawOffer ? 'A draw offer is pending.'
     : `Offer a draw on your turn after choosing your third power-up, starting on move ${3 * view.interval + 1}.`);
-  claimDrawButton.disabled = view.side !== view.turn || (view.drawOffer !== null && view.drawOffer !== view.side) || declaringMove;
-  element<HTMLElement>('#declare-move').hidden = !declaringMove;
   setText(element('#pool-notice'), view.phase === 'choice' && view.turn === view.side ? '' : resetNotice(view));
   setText(element('#tracking-notice'), view.trackingFrom === undefined ? ''
     : `Earlier history is incomplete. Draw tracking starts after ${view.trackingFrom} individual moves.`);
@@ -626,8 +607,12 @@ function render() {
     boardElement.setAttribute('aria-rowcount', String(size));
     boardElement.setAttribute('aria-colcount', String(size));
     const axis = Array.from({ length: size }, (_, index) => orientedIndex(index, size, remote!.side));
-    boardRanks.replaceChildren(...axis.map(r => Object.assign(document.createElement('span'), { textContent: String(squareRank(size, r)) })));
-    boardFiles.replaceChildren(...axis.map(c => Object.assign(document.createElement('span'), { textContent: squareFile(size, c) })));
+    for (const ranks of boardRanks) {
+      ranks.replaceChildren(...axis.map(r => Object.assign(document.createElement('span'), { textContent: String(squareRank(size, r)) })));
+    }
+    for (const files of boardFiles) {
+      files.replaceChildren(...axis.map(c => Object.assign(document.createElement('span'), { textContent: squareFile(size, c) })));
+    }
     renderedSize = size;
     renderedSide = remote.side;
   }
@@ -833,7 +818,7 @@ function attemptMove(r: number, c: number) {
 function choosePromotion(move: MoveInput) {
   if (!remote || promotionDialog.open) return;
   const side = remote.side;
-  setText(element('#promotion-detail'), `${declaringMove ? 'Declare a promotion' : 'Choose a piece'} for ${squareName(board.length, ...move.to)}.`);
+  setText(element('#promotion-detail'), `Choose a piece for ${squareName(board.length, ...move.to)}.`);
   element('#promotion-choices').replaceChildren(...promotions.map(promotion => {
     const button = document.createElement('button');
     button.type = 'button';
@@ -849,34 +834,10 @@ function choosePromotion(move: MoveInput) {
 }
 
 function submitMove(move: MoveInput) {
-  const claim = declaringMove;
-  void sendAction(claim ? { type: 'claim-draw', move } : { type: 'move', ...move }, error => {
+  void sendAction({ type: 'move', ...move }, error => {
     if (error instanceof RequestError && error.status === 422 && !move.promotion) choosePromotion(move);
-    else if (claim) claimFailed(error);
     else showError(error);
   });
-}
-
-function openClaim(message = '') {
-  const choosing = remote?.phase === 'choice';
-  element<HTMLButtonElement>('#claim-move').hidden = choosing;
-  setText(element('#claim-instructions'), choosing ? 'To declare a move, choose your power-up first.'
-    : 'Claim the current position or declare a qualifying move without playing it.');
-  setText(element('#claim-error'), message);
-  if (!claimDialog.open) claimDialog.showModal();
-}
-
-function claimFailed(error: unknown) {
-  declaringMove = false;
-  selected = null;
-  possibleMoves = [];
-  render();
-  if (error instanceof RequestError && error.status === 400) {
-    openClaim('That position doesn’t qualify. Try another claim or continue playing.');
-  } else {
-    claimDialog.close();
-    showError(error);
-  }
 }
 
 function boardSquare(r: number, c: number): HTMLButtonElement | null {
@@ -914,7 +875,8 @@ function setPrecision(enabled: boolean) {
 
 function updatePrecision() {
   const width = boardViewport.clientWidth;
-  boardTools.hidden = renderedSize <= INITIAL_BOARD_SIZE || width === 0 || width >= renderedSize * precisionSquareWidth;
+  const frameWidth = boardFrame.offsetWidth - boardElement.offsetWidth;
+  boardTools.hidden = renderedSize <= INITIAL_BOARD_SIZE || width === 0 || width - frameWidth >= renderedSize * precisionSquareWidth;
   if (boardTools.hidden && precisionButton.getAttribute('aria-pressed') === 'true') setPrecision(false);
 }
 
@@ -922,7 +884,7 @@ function revealBoardFocus(cell: HTMLElement) {
   if (!boardViewport.classList.contains('precision')) return;
   const viewport = boardViewport.getBoundingClientRect();
   const square = cell.getBoundingClientRect();
-  const left = viewport.left + boardRanks.offsetWidth;
+  const left = viewport.left + leftBoardRanks.offsetWidth;
   if (square.left < left) boardViewport.scrollLeft += square.left - left;
   else if (square.right > viewport.right) boardViewport.scrollLeft += square.right - viewport.right;
 }
@@ -1250,7 +1212,6 @@ async function sendAction(action: MatchAction, onError = showError) {
   try {
     const result = await request<ActionResult>(`/api/rooms/${id}/action`, 'POST', action);
     if (!current()) return;
-    if (action.type === 'claim-draw') clearInteraction();
     if (action.type === 'move') {
       clearInteraction();
       if (before && result.move && sameSquare(result.move.from, action.from)) {
@@ -1269,45 +1230,86 @@ async function sendAction(action: MatchAction, onError = showError) {
   }
 }
 
+function positionPowerLogCard(card: HTMLElement, trigger: HTMLElement) {
+  const anchor = trigger.getBoundingClientRect();
+  const { width, height } = card.getBoundingClientRect();
+  const { clientWidth, clientHeight } = document.documentElement;
+  const above = anchor.top - height;
+  card.style.left = `${Math.max(8, Math.min(anchor.left, clientWidth - width - 8))}px`;
+  card.style.top = `${Math.max(8, Math.min(above >= 8 ? above : anchor.bottom, clientHeight - height - 8))}px`;
+}
+
+function renderPowerLogEntry(power: PowerId, index: number) {
+  const entry = document.createElement('div');
+  entry.className = 'power-log-entry';
+  const details = powerDetails(power);
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.textContent = `Power-up: ${details.name}`;
+  const card = document.createElement('div');
+  card.className = 'power-log-card';
+  card.popover = 'auto';
+  card.setAttribute('role', 'tooltip');
+  const { description } = renderPowerCard(card, power, details);
+  description.id = `power-log-effect-${index}`;
+  trigger.setAttribute('aria-describedby', description.id);
+  entry.append(trigger, card);
+
+  const show = () => {
+    if (!card.matches(':popover-open')) card.showPopover();
+    positionPowerLogCard(card, trigger);
+  };
+  entry.addEventListener('pointerenter', event => { if (event.pointerType !== 'touch') show(); });
+  entry.addEventListener('pointerleave', () => { if (document.activeElement !== trigger) card.hidePopover(); });
+  trigger.addEventListener('focus', show);
+  trigger.addEventListener('click', show);
+  trigger.addEventListener('blur', () => { if (!entry.matches(':hover')) card.hidePopover(); });
+  return entry;
+}
+
 function renderMoveLog({ moves, powerUses }: PlayerView, previousMoveCount: number, previousPowerCount: number) {
   const entries = element<HTMLTableSectionElement>('#move-log-entries');
   const newRows = document.createDocumentFragment();
-  function appendRow(side: Side, moveNumber?: number) {
-    const row = document.createElement('tr');
-    if (moveNumber === undefined) row.insertCell();
-    else {
+  let row: HTMLTableRowElement | undefined = entries.rows[0];
+  function turnCell(side: Side, moveNumber: number) {
+    const label = String(moveNumber);
+    if (row?.cells[0].textContent !== label) {
+      row = document.createElement('tr');
       const number = document.createElement('th');
       number.scope = 'row';
-      number.textContent = String(moveNumber);
+      number.textContent = label;
       row.append(number);
+      row.insertCell();
+      row.insertCell();
+      newRows.prepend(row);
     }
-    row.insertCell().textContent = sideName(side);
-    newRows.append(row);
-    return row.insertCell();
+    return row.cells[side === 'white' ? 1 : 2];
   }
 
-  let powerIndex = powerUses.length - 1;
-  for (let moveNumber = moves.length; moveNumber >= previousMoveCount; moveNumber--) {
-    while (powerIndex >= previousPowerCount && powerUses[powerIndex].afterMove === moveNumber) {
-      const { side, power } = powerUses[powerIndex--];
-      const description = appendRow(side);
-      description.className = 'power-log-entry';
-      description.textContent = `Power-up: ${powerDetails(power).name}`;
+  let powerIndex = previousPowerCount;
+  for (let ply = previousMoveCount; ply <= moves.length; ply++) {
+    const moveNumber = Math.floor(ply / 2) + 1;
+    while (powerIndex < powerUses.length && powerUses[powerIndex].afterMove === ply) {
+      const { side, power } = powerUses[powerIndex];
+      turnCell(side, moveNumber).append(renderPowerLogEntry(power, powerIndex++));
     }
-    if (moveNumber === previousMoveCount) break;
-    const { side, from, to, promotion, castled } = moves[moveNumber - 1];
-    const description = appendRow(side, moveNumber);
-    if (castled) description.textContent = `Castled · ${to}`;
-    else if (from || to) description.textContent = `${from ?? 'Hidden'} → ${to ?? 'Hidden'}${promotion ? ` · ${promotion}` : ''}`;
+    if (ply === moves.length) break;
+    const { side, from, to, piece, promotion, castled, capturedType } = moves[ply];
+    const description = document.createElement('div');
+    const pieceLabel = piece ? `${piece[0].toUpperCase()}${piece.slice(1)} · ` : '';
+    if (castled) description.textContent = `${pieceLabel}Castled · ${to}`;
+    else if (from || to) description.textContent = `${pieceLabel}${from ?? 'Hidden'} → ${to ?? 'Hidden'}${promotion ? ` · ${promotion}` : ''}`;
     else {
       description.className = 'hidden-move';
       description.textContent = 'Hidden by fog';
     }
+    if (capturedType) description.append(` · Captured ${capturedType}`);
+    turnCell(side, moveNumber).append(description);
   }
   entries.prepend(newRows);
   const hasEntries = moves.length + powerUses.length > 0;
   element<HTMLElement>('#move-log-empty').hidden = hasEntries;
-  element<HTMLElement>('#move-log-scroll').hidden = !hasEntries;
+  element<HTMLTableElement>('#move-log-table').hidden = !hasEntries;
 }
 
 async function refresh(force = false) {
@@ -1347,9 +1349,7 @@ async function refresh(force = false) {
     const resumeFocused = document.activeElement === powerResumeButton;
     const enteringPowerStage = syncPowerPhase(next);
     if (gameOver || next.turn !== next.side || next.moves.length !== previousMoveCount) {
-      declaringMove = false;
       if (promotionDialog.open) promotionDialog.close();
-      if (claimDialog.open) claimDialog.close();
     }
     if (isPregame) {
       if (enteringPowerStage && powerStage?.kind === 'setup') {
@@ -1473,6 +1473,19 @@ async function copyInvite(link: HTMLInputElement, feedback: HTMLElement) {
 }
 element('#copy-invite').addEventListener('click', () => void copyInvite(inviteLink, inviteFeedback));
 element('#copy-reconnect').addEventListener('click', () => void copyInvite(reconnectLink, element('#reconnect-feedback')));
+function syncPowerLogCard(event: Event) {
+  const card = document.querySelector<HTMLElement>('.power-log-card:popover-open');
+  const trigger = card?.previousElementSibling;
+  if (!card || !(trigger instanceof HTMLElement) || event.target === card) return;
+  const anchor = trigger.getBoundingClientRect();
+  if (anchor.bottom <= 0 || anchor.top >= document.documentElement.clientHeight) {
+    card.hidePopover();
+  } else {
+    positionPowerLogCard(card, trigger);
+  }
+}
+window.addEventListener('scroll', syncPowerLogCard, { capture: true, passive: true });
+window.addEventListener('resize', syncPowerLogCard);
 offerDrawButton.addEventListener('click', () => void sendAction({ type: 'offer-draw' }));
 offerControl.addEventListener('pointerdown', () => {
   if (!offerDrawButton.disabled) return;
@@ -1483,27 +1496,6 @@ offerControl.addEventListener('pointerenter', () => offerControl.classList.remov
 offerControl.addEventListener('focus', () => offerControl.classList.remove('dismissed'));
 offerControl.addEventListener('keydown', event => {
   if (event.key === 'Escape') offerControl.classList.add('dismissed');
-});
-claimDrawButton.addEventListener('click', () => openClaim());
-element('#claim-current').addEventListener('click', () => {
-  setText(element('#claim-error'), '');
-  void sendAction({ type: 'claim-draw' }, claimFailed);
-});
-element('#claim-move').addEventListener('click', () => {
-  if (sending || remote?.phase !== 'playing') return;
-  claimDialog.close();
-  declaringMove = true;
-  moveNotice = '';
-  render();
-  if (boardFocus) focusSquare(...boardFocus);
-});
-element('#cancel-claim').addEventListener('click', () => {
-  if (sending) return;
-  declaringMove = false;
-  selected = null;
-  possibleMoves = [];
-  render();
-  claimDrawButton.focus();
 });
 drawDialog.addEventListener('cancel', event => event.preventDefault());
 for (const accept of [false, true]) {
