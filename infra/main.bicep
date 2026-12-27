@@ -7,7 +7,7 @@ targetScope = 'resourceGroup'
 @maxLength(20)
 param appName string = 'perks-and-pawns'
 
-param location string = 'swedencentral'
+param location string = 'northeurope'
 
 @description('Create the container app and jobs. Requires image.')
 param deployWorkloads bool = true
@@ -32,7 +32,7 @@ param appDbUser string = 'game_app'
 @secure()
 param appDbPassword string
 
-param postgresSku string = 'Standard_B2s'
+param postgresSku string = 'Standard_B1ms'
 param postgresStorageGb int = 32
 
 @description('Email for budget and storage alerts. Leave empty to skip alerts and the budget.')

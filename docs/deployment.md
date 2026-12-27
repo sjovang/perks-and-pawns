@@ -1,11 +1,11 @@
 # Azure beta deployment
 
-The beta runs in one resource group in Sweden Central (`swedencentral`):
+The beta runs in one resource group in North Europe (`northeurope`):
 
 | Resource | Beta setting |
 |---|---|
 | Azure Container Apps (workload profiles environment, Consumption profile) | Web app: 0.25 vCPU / 0.5 GiB, exactly one replica, external HTTPS ingress, multiple-revision mode. Jobs: manual `migrate`, hourly `cleanup`. |
-| Azure Database for PostgreSQL Flexible Server | PostgreSQL 16, Burstable `Standard_B2s`, 32 GiB, private access only (delegated subnet and private DNS), TLS required, 7-day point-in-time backups. |
+| Azure Database for PostgreSQL Flexible Server | PostgreSQL 16, Burstable `Standard_B1ms`, 32 GiB, private access only (delegated subnet and private DNS), TLS required, 7-day point-in-time backups. |
 | Azure Container Registry | Basic. Images are pulled by a user-assigned managed identity; the admin user is disabled. |
 | Azure Key Vault | Database passwords, read by the managed identity. |
 | Log Analytics | 30-day retention with a 0.3 GB daily cap. |
@@ -15,7 +15,7 @@ The subscription-scoped deployment stack uses [`infra/stack.bicep`](../infra/sta
 
 ## Cost assumptions
 
-At public Sweden Central retail prices (USD, 730 hours/month): PostgreSQL B2s with 32 GiB storage is about $33, the Basic registry about $5, and one always-on 0.25 vCPU / 0.5 GiB replica about $4–14 depending on how much of the time it is serving requests, assuming the subscription's monthly Container Apps free grant is unused. That gives roughly **$42–52/month** before Key Vault operations, log ingestion beyond the cap, backup storage beyond the free allowance, bandwidth and tax. Each player polls every 1.5 seconds while a game is open (about 4,800 requests per two-player game-hour), which counts towards Container Apps request billing beyond the free grant.
+At public North Europe retail prices (USD, 730 hours/month): PostgreSQL B1ms with 32 GiB storage is about $17, the Basic registry about $5, and one always-on 0.25 vCPU / 0.5 GiB replica about $4–14 depending on how much of the time it is serving requests, assuming the subscription's monthly Container Apps free grant is unused. That gives roughly **$26–36/month** before Key Vault operations, log ingestion beyond the cap, backup storage beyond the free allowance, bandwidth and tax. Each player polls every 1.5 seconds while a game is open (about 4,800 requests per two-player game-hour), which counts towards Container Apps request billing beyond the free grant.
 
 Prices and quotas were not checked against a specific subscription. Budget alerts notify; they do not stop charges.
 
@@ -46,7 +46,11 @@ For manual setup:
 
 2. Create an Entra app registration (or user-assigned identity) for GitHub Actions with federated credentials for the repository's exact OIDC subject prefix followed by `:environment:beta` and `:ref:refs/heads/main` (the preview job). Get the prefix from `gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix`; immutable subjects include owner and repository IDs. If a custom subject template is enabled, inspect the actual token claims and configure the matching subjects instead. Grant it **Contributor**, **Role Based Access Control Administrator**, and **AcrPush** at subscription scope: the identity must create the resource group and subscription stack before a resource-group-scoped assignment could exist. The template assigns AcrPull and Key Vault Secrets User to the app identity.
 3. In the GitHub repository, create the `beta` environment with a required reviewer and restrict it to the `main` branch. Required reviewers on private repositories need GitHub Pro, Team or Enterprise; otherwise make the repository public or limit write access, because anyone who can run workflows on `main` can release.
-4. Add repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` (for example `rg-perks-and-pawns-beta`), optionally `APP_NAME` and `ALERT_EMAIL`, and `beta` environment secrets `POSTGRES_ADMIN_PASSWORD` and `APP_DB_PASSWORD` (long random values, e.g. `openssl rand -base64 32`). The preview uses placeholders, not the environment secrets.
+4. Add repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` (for example `rg-perks-and-pawns-beta-neu`), optionally `APP_NAME` and `ALERT_EMAIL`, and `beta` environment secrets `POSTGRES_ADMIN_PASSWORD` and `APP_DB_PASSWORD` (long random values, e.g. `openssl rand -base64 32`). The preview uses placeholders, not the environment secrets.
+
+### Moving from Sweden Central
+
+The beta was first attempted in Sweden Central, where PostgreSQL Burstable capacity was unavailable. A resource group cannot change region, and Key Vault and registry names stay reserved after deletion, so North Europe uses a new resource group (`rg-perks-and-pawns-beta-neu`) and a new stack (`perks-and-pawns-beta-neu`). Set `AZURE_RESOURCE_GROUP` to the new group. The earlier stack `perks-and-pawns-beta` and its group `rg-perks-and-pawns-beta` hold no database or game data; remove them with `az stack sub delete --name perks-and-pawns-beta --action-on-unmanage deleteAll`. Key Vault keeps the deleted vault for 30 days.
 
 ## Releasing
 

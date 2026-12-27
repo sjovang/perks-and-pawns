@@ -18,8 +18,8 @@ env:
   RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
   APP_NAME: ${{ vars.APP_NAME || 'perks-and-pawns' }}
   ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
-  STACK_NAME: perks-and-pawns-beta
-  LOCATION: swedencentral
+  STACK_NAME: perks-and-pawns-beta-neu
+  LOCATION: northeurope
 
 jobs:
   preview:
@@ -35,7 +35,7 @@ jobs:
       - name: Preview infrastructure changes
         run: |
           az deployment sub what-if --location "$LOCATION" -f infra/stack.bicep \
-            -p resourceGroupName="$RESOURCE_GROUP" appName="$APP_NAME" deployWorkloads=false \
+            -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" deployWorkloads=false \
                postgresAdminPassword='PreviewOnly-NotARealPassword1!' appDbPassword='PreviewOnly-NotARealPassword2!' \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)"
 
@@ -59,7 +59,7 @@ jobs:
         run: |
           out=$(az stack sub create --name "$STACK_NAME" --location "$LOCATION" -f infra/stack.bicep \
             --action-on-unmanage detachAll --deny-settings-mode none --yes \
-            -p resourceGroupName="$RESOURCE_GROUP" appName="$APP_NAME" deployWorkloads=false \
+            -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" deployWorkloads=false \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" \
             --query outputs -o json)
@@ -93,7 +93,7 @@ jobs:
           deploy_app=$([ "$first" = true ] && echo false || echo true)
           out=$(az stack sub create --name "$STACK_NAME" --location "$LOCATION" -f infra/stack.bicep \
             --action-on-unmanage detachAll --deny-settings-mode none --yes \
-            -p resourceGroupName="$RESOURCE_GROUP" appName="$APP_NAME" deployWorkloads=true deployApp="$deploy_app" image="$IMAGE" appImage="${current:-$IMAGE}" \
+            -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" deployWorkloads=true deployApp="$deploy_app" image="$IMAGE" appImage="${current:-$IMAGE}" \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" \
             --query outputs -o json)
@@ -123,7 +123,7 @@ jobs:
         run: |
           az stack sub create --name "$STACK_NAME" --location "$LOCATION" -f infra/stack.bicep \
             --action-on-unmanage detachAll --deny-settings-mode none --yes \
-            -p resourceGroupName="$RESOURCE_GROUP" appName="$APP_NAME" deployWorkloads=true deployApp=true image="$IMAGE" appImage="$IMAGE" \
+            -p resourceGroupName="$RESOURCE_GROUP" location="$LOCATION" appName="$APP_NAME" deployWorkloads=true deployApp=true image="$IMAGE" appImage="$IMAGE" \
                postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" appDbPassword="$APP_DB_PASSWORD" \
                alertEmail="$ALERT_EMAIL" budgetStartDate="$(date -u +%Y-%m-01)" -o none
 
