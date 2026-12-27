@@ -1,6 +1,6 @@
 import { createServer, type RequestListener } from 'node:http';
 import { createPool, migrate } from './server/db';
-import { createHandler } from './server/app';
+import { createHandler, publicOriginToken } from './server/app';
 import { AccountStore } from './server/accounts';
 import { loadAuthConfig } from './server/oidc';
 import { GameStore } from './server/store';
@@ -83,10 +83,12 @@ if (dev || process.env.MIGRATE_ON_START === 'true') {
   }
 }
 
-const handler = createHandler(store, { accounts: new AccountStore(pool), auth, isShuttingDown: () => shuttingDown });
+const publicOrigin = (process.env.PUBLIC_URL?.trim() || dev) ? auth.publicUrl.origin : undefined;
+const handler = createHandler(store, { accounts: new AccountStore(pool), auth, publicOrigin, isShuttingDown: () => shuttingDown });
 const vite = dev ? await (await import('vite')).createServer({
   server: { middlewareMode: true, hmr: { server } },
   appType: 'spa',
+  plugins: [{ name: 'public-origin', transformIndexHtml: html => html.replaceAll(publicOriginToken, publicOrigin ?? '') }],
 }) : null;
 onRequest = (req, res) => {
   if (vite && !req.url?.startsWith('/api/') && !/^\/feedback(?:\/|\?|$)/.test(req.url || '') && !['/healthz', '/readyz'].includes(req.url || '')) vite.middlewares(req, res, () => void handler(req, res));

@@ -110,7 +110,7 @@ The template manages bindings, uses SNI, and smoke-checks the custom HTTPS hostn
 ### Discord sign-in
 
 1. Create an app in the [Discord Developer Portal](https://discord.com/developers/applications). Under **OAuth2 > Redirects**, register `https://<host>/api/auth/discord/callback` for each environment. Use its custom domain or the Container Apps hostname printed in the deploy summary. One Discord app can serve both environments.
-2. Set the Discord inputs and run **Deploy**. The template stores the secret in Key Vault as `discord-client-secret` and sets `PUBLIC_URL` from the public hostname.
+2. Set the Discord inputs and run **Deploy**. The template stores the secret in Key Vault as `discord-client-secret`. It always sets `PUBLIC_URL` from the public hostname, which also makes the link-preview (Open Graph) URLs absolute.
 3. Register the new callback before changing domains. For secret rotation, see [Operations](#operations).
 
 Sign-in requests only `openid`. HTTPS session cookies are `Secure`, `HttpOnly`, `SameSite=Lax`, and use the `__Host-` prefix.

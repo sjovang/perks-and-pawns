@@ -1,0 +1,35 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import pg from 'pg';
+import { describe, expect, it } from 'vitest';
+import { createHandler, publicOriginToken } from '../server/app';
+import { GameStore } from '../server/store';
+
+describe('index.html link previews', () => {
+  it('makes Open Graph URLs absolute only when the public origin is known', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pp-static-'));
+    await writeFile(join(root, 'index.html'), `<meta property="og:image" content="${publicOriginToken}/og-image.png">`);
+    const pool = new pg.Pool();
+    const store = new GameStore(pool);
+    const page = async (publicOrigin?: string) => {
+      const handler = createHandler(store, { staticRoot: root, publicOrigin });
+      const server = createServer((req, res) => void handler(req, res));
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      try {
+        return await (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/?game=abc`)).text();
+      } finally {
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    };
+    try {
+      expect(await page('https://pawns.example')).toBe('<meta property="og:image" content="https://pawns.example/og-image.png">');
+      expect(await page()).toBe('<meta property="og:image" content="/og-image.png">');
+    } finally {
+      await pool.end();
+      await rm(root, { recursive: true });
+    }
+  });
+});
