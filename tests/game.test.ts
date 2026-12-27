@@ -215,6 +215,31 @@ test('a pinned piece cannot expose its king, but can remain on the blocking line
   expect(legalMoves(board, 6, 4)).toContainEqual([5, 4]);
 });
 
+test('a pinned knight still attacks squares the opposing king might enter', () => {
+  const board = emptyBoard();
+  board[0][4] = { side: 'black', type: 'king' };
+  board[1][4] = { side: 'black', type: 'knight' };
+  board[7][4] = { side: 'white', type: 'rook' };
+  board[4][3] = { side: 'white', type: 'king' };
+  expect(legalMoves(board, 1, 4)).toEqual([]);
+  expect(legalMoves(board, 4, 3)).not.toContainEqual([3, 3]);
+  expect(legalMoves(board, 4, 3)).toContainEqual([3, 2]);
+});
+
+test('double check requires a king move, and checking pieces cannot capture the king', () => {
+  const board = emptyBoard();
+  board[0][7] = { side: 'black', type: 'king' };
+  board[0][4] = { side: 'black', type: 'rook' };
+  board[4][1] = { side: 'black', type: 'bishop' };
+  board[7][4] = { side: 'white', type: 'king' };
+  board[6][0] = { side: 'white', type: 'rook' };
+  expect(inCheck(board, 'white')).toBe(true);
+  expect(legalMoves(board, 6, 0)).toEqual([]);
+  expect(legalMoves(board, 7, 4).map(String).sort()).toEqual(['6,5', '7,3', '7,5']);
+  expect(applyResolvedMove(board, [0, 4], [7, 4])).toBeNull();
+  expect(board[7][4]?.type).toBe('king');
+});
+
 test('a move made while in check must block, capture, or evade the attacker', () => {
   const board = emptyBoard();
   board[7][4] = { side: 'white', type: 'king' };
@@ -325,6 +350,19 @@ test('en passant cannot expose the king, or capture a fortified pawn', () => {
   expect(moves(board, 3, 4)).not.toContainEqual([2, 5]);
 });
 
+test('en passant can remove a checking pawn even though the capturing pawn lands elsewhere', () => {
+  const board = emptyBoard();
+  board[0][0] = { side: 'black', type: 'king' };
+  board[4][4] = { side: 'white', type: 'king' };
+  board[3][4] = { side: 'white', type: 'pawn' };
+  board[1][3] = { side: 'black', type: 'pawn' };
+  expect(applyResolvedMove(board, [1, 3], [3, 3])).not.toBeNull();
+  expect(inCheck(board, 'white')).toBe(true);
+  expect(legalMoves(board, 3, 4)).toEqual([[2, 3]]);
+  expect(applyResolvedMove(board, [3, 4], [2, 3])?.capture?.square).toEqual([3, 3]);
+  expect(inCheck(board, 'white')).toBe(false);
+});
+
 test.each<Side>(['white', 'black'])('%s castles on either side and moves the original rook', side => {
   for (const [rookCol, target, rookTarget] of [[0, 2, 3], [7, 6, 5]]) {
     const source = initialBoard();
@@ -413,6 +451,18 @@ test('castling detects pawn attacks on empty transit squares and hidden blockers
   board[6][4] = null;
   board[7][6] = { side: 'black', type: 'knight', concealed: 1 };
   expect(resolveMove(board, [7, 4], [7, 6])).toBeNull();
+});
+
+test('queenside castling requires b1 to be empty but not safe from attack', () => {
+  const source = initialBoard(), board = emptyBoard();
+  board[7][4] = source[7][4];
+  board[7][0] = source[7][0];
+  board[0][4] = source[0][4];
+  board[0][1] = { side: 'black', type: 'rook' };
+  board[7][1] = source[7][1];
+  expect(legalMoves(board, 7, 4)).not.toContainEqual([7, 2]);
+  board[7][1] = null;
+  expect(applyResolvedMove(board, [7, 4], [7, 2])?.rook).toEqual({ from: [7, 0], to: [7, 3] });
 });
 
 test('castling and en passant survive board expansion and metadata cloning', () => {
