@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { applyResolvedMove, hiddenAttacks, hiddenAttackTargets, hiddenThreats, inCheck, initialBoard, legalMoves, moveOptions, moves, resolveMove, visibleSquares, type Board, type PieceType, type Side, type Square } from '../src/game';
+import { applyResolvedMove, chess960BackRank, hiddenAttacks, isChess960BackRank, hiddenAttackTargets, hiddenThreats, inCheck, initialBoard, legalMoves, moveOptions, moves, resolveMove, visibleSquares, type Board, type PieceType, type Side, type Square } from '../src/game';
 
 const emptyBoard = (): Board => Array.from({ length: 8 }, () => Array(8).fill(null));
 
@@ -8,6 +8,32 @@ test('initial board has the standard starting arrangement', () => {
   expect(board.flat().filter(Boolean)).toHaveLength(32);
   expect(board[0][4]).toEqual({ side: 'black', type: 'king', castleEligible: true });
   expect(board[7][3]).toEqual({ side: 'white', type: 'queen' });
+});
+
+test('Chess960 randomizer draws all 960 legal back ranks uniformly, mirrored for both sides', () => {
+  // Every random-draw path: bishop on each colour, queen, then two knights; rook-king-rook fill the rest.
+  const sizes = [4, 4, 6, 5, 4];
+  let paths: number[][] = [[]];
+  for (const size of sizes) paths = paths.flatMap(path => Array.from({ length: size }, (_, i) => [...path, i]));
+  const counts = new Map<string, number>();
+  for (const path of paths) {
+    let call = 0;
+    const rank = chess960BackRank(() => (path[call] + 0.5) / sizes[call++]);
+    expect(isChess960BackRank(rank)).toBe(true);
+    counts.set(rank.join(), (counts.get(rank.join()) ?? 0) + 1);
+  }
+  expect(counts.size).toBe(960);
+  expect(new Set(counts.values())).toEqual(new Set([2]));
+  const board = initialBoard(chess960BackRank());
+  expect(board[0].map(piece => piece?.type)).toEqual(board[7].map(piece => piece?.type));
+  expect(board.flat().filter(piece => piece?.castleEligible)).toHaveLength(6);
+});
+
+test('Chess960 placement check rejects same-coloured bishops and a king outside its rooks', () => {
+  expect(isChess960BackRank(['rook', 'knight', 'bishop', 'queen', 'king', 'bishop', 'knight', 'rook'])).toBe(true);
+  expect(isChess960BackRank(['bishop', 'bishop', 'rook', 'king', 'rook', 'queen', 'knight', 'knight'])).toBe(true);
+  expect(isChess960BackRank(['bishop', 'rook', 'bishop', 'king', 'rook', 'queen', 'knight', 'knight'])).toBe(false);
+  expect(isChess960BackRank(['king', 'rook', 'bishop', 'bishop', 'rook', 'queen', 'knight', 'knight'])).toBe(false);
 });
 
 test('pawns move forward, capture diagonally and cannot jump blockers', () => {
@@ -314,6 +340,41 @@ test.each<Side>(['white', 'black'])('%s castles on either side and moves the ori
     expect(board[row][rookTarget]).toEqual({ side, type: 'rook' });
     expect(board[row][rookCol]).toBeNull();
   }
+});
+
+test.each<[string, (PieceType | null)[], number, number, number, number]>([
+  ['king on b takes the queenside rook to c/d', [ 'rook', 'king', null, null, null, null, 'rook', null], 1, 0, 2, 3],
+  ['king on b crosses the board to g/f', ['rook', 'king', null, null, null, null, 'rook', null], 1, 6, 6, 5],
+  ['king already on g only moves the rook', [null, 'rook', null, null, null, null, 'king', 'rook'], 6, 7, 6, 5],
+  ['king and rook swap squares', [null, null, null, null, null, 'king', 'rook', null], 5, 6, 6, 5],
+  ['rook on d stays while the king goes to c', [null, null, null, 'rook', 'king', null, null, 'rook'], 4, 3, 2, 3],
+])('Chess960 castling: %s', (_, rank, kingCol, rookCol, kingTo, rookTo) => {
+  const board = emptyBoard();
+  rank.forEach((type, c) => { if (type) board[7][c] = { side: 'white', type, castleEligible: true }; });
+  expect(legalMoves(board, 7, kingCol)).toContainEqual([7, rookCol]);
+  expect(resolveMove(board, [7, kingCol], [7, rookCol])).toEqual([7, rookCol]);
+  const result = applyResolvedMove(board, [7, kingCol], [7, rookCol]);
+  expect(result).toMatchObject({ to: [7, kingTo], rook: { from: [7, rookCol], to: [7, rookTo] }, capture: null });
+  expect(board[7][kingTo]).toEqual({ side: 'white', type: 'king' });
+  expect(board[7][rookTo]).toEqual({ side: 'white', type: 'rook' });
+  expect(board[7].filter(Boolean)).toHaveLength(rank.filter(Boolean).length);
+});
+
+test('Chess960 castling needs clear destination squares and a king path free of attacks', () => {
+  const setup = () => {
+    const board = emptyBoard();
+    board[7][1] = { side: 'white', type: 'king', castleEligible: true };
+    board[7][7] = { side: 'white', type: 'rook', castleEligible: true };
+    return board;
+  };
+  expect(legalMoves(setup(), 7, 1)).toContainEqual([7, 7]);
+  const blocked = setup();
+  blocked[7][6] = { side: 'white', type: 'knight' };
+  expect(legalMoves(blocked, 7, 1)).not.toContainEqual([7, 7]);
+  const attacked = setup();
+  attacked[0][3] = { side: 'black', type: 'rook' };
+  expect(legalMoves(attacked, 7, 1)).not.toContainEqual([7, 7]);
+  expect(applyResolvedMove(attacked, [7, 1], [7, 7])).toBeNull();
 });
 
 test('castling is blocked by pieces and lost permanently after moving king or rook', () => {

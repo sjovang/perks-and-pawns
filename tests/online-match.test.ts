@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { isChess960BackRank, type PieceType } from '../src/game';
 import { Match, type MatchEvent } from '../src/online-match';
 import { powers } from '../src/powerups';
 
@@ -196,7 +197,7 @@ describe('multiplayer match', () => {
 
   it('records accepted actions as events and leaves state unchanged when an action is rejected', () => {
     const game = new Match();
-    expect(game.act('white', { type: 'setup', interval: 6 })).toEqual([{ type: 'setup', side: 'white', interval: 6, fogOfWar: true, draft: game.draft }]);
+    expect(game.act('white', { type: 'setup', interval: 6 })).toEqual([{ type: 'setup', side: 'white', interval: 6, fogOfWar: true, variant: 'standard', draft: game.draft }]);
     expect(game.act('white', { type: 'ban', id: game.draft[0] })).toEqual([{ type: 'ban', side: 'white', power: game.draft[0] }]);
     game.act('black', { type: 'ban', id: game.draft[1] });
     const before = game.toSnapshot();
@@ -207,6 +208,34 @@ describe('multiplayer match', () => {
       type: 'move', side: 'white', from: [6, 4], requested: [4, 4], to: [4, 4], capture: null, promoted: false,
       opponentVisibility: { from: false, to: false },
     }]);
+  });
+
+  it('sets up a mirrored Fischer Random position that survives snapshots and rejects unknown variants', () => {
+    const rejected = new Match();
+    expect(() => rejected.act('white', { type: 'setup', interval: 6, variant: 'crazyhouse' as never })).toThrow();
+    expect(rejected.phase).toBe('setup');
+    const game = new Match();
+    const [event] = game.act('white', { type: 'setup', interval: 6, variant: 'chess960' });
+    expect(event).toMatchObject({ type: 'setup', variant: 'chess960' });
+    const white = game.board[7].map(piece => piece?.type);
+    expect(game.board[0].map(piece => piece?.type)).toEqual(white);
+    expect(isChess960BackRank(white as PieceType[])).toBe(true);
+    const restored = Match.fromSnapshot(game.toSnapshot());
+    expect(restored.view('white')).toMatchObject({ variant: 'chess960', board: game.view('white').board });
+    const { variant: _, ...legacy } = new Match().toSnapshot();
+    expect(Match.fromSnapshot(legacy).variant).toBe('standard');
+  });
+
+  it('records a Chess960 castle made by moving the king onto its rook', () => {
+    const game = started();
+    game.board[7] = [null, { side: 'white', type: 'rook', castleEligible: true }, { side: 'white', type: 'king', castleEligible: true },
+      null, null, null, null, { side: 'white', type: 'rook', castleEligible: true }];
+    const [event] = game.act('white', { type: 'move', from: [7, 2], to: [7, 1] });
+    expect(event).toMatchObject({ type: 'move', requested: [7, 1], to: [7, 2], castled: true });
+    expect(game.board[7][2]).toEqual({ side: 'white', type: 'king' });
+    expect(game.board[7][3]).toEqual({ side: 'white', type: 'rook' });
+    expect(game.board[7][1]).toBeNull();
+    expect(game.notice).toBe('');
   });
 
   it('does not record the origin of a concealed piece even when its square is visible', () => {

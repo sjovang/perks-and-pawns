@@ -26,7 +26,7 @@ type EventRow = { type: string; side?: Side | null } & Record<string, unknown>;
 export type MoveLogEntry = { side: Side; from: string | null; to: string | null };
 export type PowerLogEntry = { side: Side; power: PowerId; afterMove: number };
 export type PlayerView = MatchView & { host: boolean; joined: boolean; online: boolean; moves: MoveLogEntry[]; powerUses: PowerLogEntry[] };
-export type ConfirmedMove = Pick<MoveEvent, 'from' | 'to'> & { boardSize: number };
+export type ConfirmedMove = Pick<MoveEvent, 'from' | 'to' | 'castled'> & { boardSize: number };
 export type ActionResult = { ok: true; move?: ConfirmedMove };
 
 type HistoryEvent = Extract<MatchEvent, { type: 'move' | 'power' }>;
@@ -210,7 +210,7 @@ export class GameStore {
       await client.query('UPDATE game_seats SET last_seen_at = now() WHERE game_id = $1 AND side = $2', [id, seat.side]);
       await this.appendEvents(client, id, events.map(event => ({ side: null, ...event })));
       const move = events.find(event => event.type === 'move' && event.side === seat.side);
-      return move?.type === 'move' ? { ok: true, move: { from: move.from, to: move.to, boardSize: snapshot.board.length } } : { ok: true };
+      return move?.type === 'move' ? { ok: true, move: { from: move.from, to: move.to, ...(move.castled ? { castled: true } : {}), boardSize: snapshot.board.length } } : { ok: true };
     });
   }
 

@@ -34,8 +34,9 @@ function parseAction(value: unknown): MatchAction {
   if (!action || typeof action !== 'object' || typeof action.type !== 'string') throw new HttpError(400, 'Invalid action.');
   if (action.type === 'concede' || action.type === 'offer-draw') return { type: action.type };
   if (action.type === 'respond-draw' && typeof action.accept === 'boolean') return { type: 'respond-draw', accept: action.accept };
-  if (action.type === 'setup' && typeof action.interval === 'number' && (action.fogOfWar === undefined || typeof action.fogOfWar === 'boolean')) {
-    return { type: 'setup', interval: action.interval, fogOfWar: action.fogOfWar };
+  if (action.type === 'setup' && typeof action.interval === 'number' && (action.fogOfWar === undefined || typeof action.fogOfWar === 'boolean') &&
+      (action.variant === undefined || action.variant === 'standard' || action.variant === 'chess960')) {
+    return { type: 'setup', interval: action.interval, fogOfWar: action.fogOfWar, ...(action.variant === undefined ? {} : { variant: action.variant }) };
   }
   if (action.type === 'ban' && typeof action.id === 'string') return { type: 'ban', id: action.id as never };
   if (action.type === 'power' && typeof action.id === 'string' && (action.target === undefined || typeof action.target === 'string')) {

@@ -225,6 +225,8 @@ h2, p { margin: 0; }
 .setup-label { display: grid; gap: 4px; }
 .setup-label span { color: var(--muted); font-size: 14px; }
 .setup-options { display: grid; grid-auto-columns: minmax(44px, 3.5rem); grid-auto-flow: column; gap: 4px; }
+.setup-options-text { grid-auto-columns: auto; }
+.setup-options-text span { padding-inline: 12px; }
 .setup-options label { position: relative; }
 .setup-options input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .setup-options span { display: grid; min-height: 44px; place-items: center; border: 1px solid #a8847a; background: #493640; font-weight: 700; }
@@ -288,4 +290,6 @@ h2, p { margin: 0; }
   .topbar { flex-wrap: wrap; }
   .topbar .brand { flex-basis: 100%; }
   .setup-options { grid-auto-columns: 44px; }
+  .setup-options-text { grid-auto-columns: auto; }
+  .setup-row:has(.setup-options-text) { grid-template-columns: 1fr; }
 }
