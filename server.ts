@@ -1,11 +1,24 @@
 import { createServer } from 'node:http';
 import { createPool, migrate } from './server/db';
 import { createHandler } from './server/app';
+import { AccountStore } from './server/accounts';
+import { loadAuthConfig } from './server/oidc';
 import { GameStore } from './server/store';
 import { localDevDatabase, startLocalDevDatabase, usesLocalDevDatabase, waitForLocalDevDatabase } from './server/dev-db';
 
 const port = Number(process.env.PORT || 3000);
 const dev = process.argv.includes('--dev');
+let auth: ReturnType<typeof loadAuthConfig>;
+try {
+  auth = loadAuthConfig(process.env, { port, dev });
+} catch (error) {
+  console.error(`Invalid sign-in configuration: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
+for (const provider of auth.providers) {
+  console.log(`${provider.name} sign-in is enabled. Register this redirect URI with the provider: ${auth.publicUrl.origin}/api/auth/${provider.id}/callback`);
+}
+if (dev && !auth.providers.length) console.log('Sign-in is disabled. Set DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET to enable Discord sign-in.');
 const managedDatabase = dev && usesLocalDevDatabase();
 if (managedDatabase) {
   try {
@@ -32,7 +45,7 @@ if (dev || process.env.MIGRATE_ON_START === 'true') {
   }
 }
 
-const handler = createHandler(store, { isShuttingDown: () => shuttingDown });
+const handler = createHandler(store, { accounts: new AccountStore(pool), auth, isShuttingDown: () => shuttingDown });
 const vite = dev ? await (await import('vite')).createServer({ server: { middlewareMode: true }, appType: 'spa' }) : null;
 const server = createServer((req, res) => {
   if (vite && !req.url?.startsWith('/api/') && !['/healthz', '/readyz'].includes(req.url || '')) vite.middlewares(req, res, () => void handler(req, res));

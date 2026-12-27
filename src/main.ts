@@ -5,6 +5,7 @@ import { powers, squareFile, squareName, squareRank, type PowerId } from './powe
 import type { MatchAction } from './online-match';
 import type { ActionResult, ConfirmedMove, GameStore, PlayerView } from '../server/store';
 import { canAnimateLanding, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
+import { initAccount } from './account';
 
 const svgNamespace = 'http://www.w3.org/2000/svg';
 
@@ -1280,4 +1281,5 @@ element('#confirm-concede').addEventListener('click', () => {
   });
 });
 clearInteraction();
+initAccount(() => roomId);
 void start();

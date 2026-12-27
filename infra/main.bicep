@@ -43,10 +43,21 @@ param monthlyBudgetUsd int = 50
 @description('First day of the current month (yyyy-MM-01). Required when alertEmail is set.')
 param budgetStartDate string = ''
 
+@description('Discord application client ID. Discord sign-in is enabled only when this and discordClientSecret are both set.')
+param discordClientId string = ''
+
+@secure()
+param discordClientSecret string = ''
+
+@description('Public address players use to reach the app, used for sign-in redirects. Defaults to the Container Apps address.')
+param publicUrl string = ''
+
 var suffix = uniqueString(resourceGroup().id)
 var compact = replace(appName, '-', '')
 var databaseName = 'game'
 var webImage = empty(appImage) ? image : appImage
+var discordEnabled = !empty(discordClientId) && !empty(discordClientSecret)
+var appPublicUrl = empty(publicUrl) ? 'https://ca-${appName}.${environment.properties.defaultDomain}' : publicUrl
 var tags = { app: appName, environment: 'beta' }
 var roles = {
   acrPull: '7f951dda-4ed3-4680-a7ca-43fe172d538d'
@@ -141,6 +152,12 @@ resource appPasswordSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   properties: { value: appDbPassword }
 }
 
+resource discordSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (discordEnabled) {
+  parent: vault
+  name: 'discord-client-secret'
+  properties: { value: discordClientSecret }
+}
+
 resource acrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: registry
   name: guid(registry.id, identity.id, roles.acrPull)
@@ -219,6 +236,12 @@ var dbEnv = [
 ]
 var appSecret = { name: 'pg-app-password', keyVaultUrl: appPasswordSecret.properties.secretUri, identity: identity.id }
 var adminSecret = { name: 'pg-admin-password', keyVaultUrl: adminPasswordSecret.properties.secretUri, identity: identity.id }
+var webSecrets = concat([appSecret], discordEnabled ? [{ name: 'discord-client-secret', keyVaultUrl: discordSecret!.properties.secretUri, identity: identity.id }] : [])
+var signInEnv = discordEnabled ? [
+  { name: 'DISCORD_CLIENT_ID', value: discordClientId }
+  { name: 'DISCORD_CLIENT_SECRET', secretRef: 'discord-client-secret' }
+  { name: 'PUBLIC_URL', value: appPublicUrl }
+] : []
 var userIdentity = { type: 'UserAssigned', userAssignedIdentities: { '${identity.id}': {} } }
 
 resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployWorkloads && deployApp) {
@@ -240,7 +263,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployWorkloads && d
         traffic: [{ latestRevision: true, weight: 100 }]
       }
       registries: registries
-      secrets: [appSecret]
+      secrets: webSecrets
     }
     template: {
       containers: [
@@ -253,7 +276,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployWorkloads && d
             { name: 'PGPASSWORD', secretRef: 'pg-app-password' }
             { name: 'DB_POOL_MAX', value: '8' }
             { name: 'TRUST_PROXY', value: 'true' }
-          ])
+          ], signInEnv)
           probes: [
             { type: 'Liveness', httpGet: { path: '/healthz', port: 3000 }, periodSeconds: 15, failureThreshold: 3 }
             { type: 'Readiness', httpGet: { path: '/readyz', port: 3000 }, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3 }

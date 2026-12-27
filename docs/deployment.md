@@ -7,7 +7,7 @@ The beta runs in one resource group in North Europe (`northeurope`):
 | Azure Container Apps (workload profiles environment, Consumption profile) | Web app: 0.25 vCPU / 0.5 GiB, exactly one replica, external HTTPS ingress, multiple-revision mode. Jobs: manual `migrate`, hourly `cleanup`. |
 | Azure Database for PostgreSQL Flexible Server | PostgreSQL 16, Burstable `Standard_B1ms`, 32 GiB, private access only (delegated subnet and private DNS), TLS required, 7-day point-in-time backups. |
 | Azure Container Registry | Basic. Images are pulled by a user-assigned managed identity; the admin user is disabled. |
-| Azure Key Vault | Database passwords, read by the managed identity. |
+| Azure Key Vault | Database passwords and, when enabled, the Discord client secret, read by the managed identity. |
 | Log Analytics | 30-day retention with a 0.3 GB daily cap. |
 | Budget and alerts (optional) | USD 50 monthly budget (50%, 80% actual; 100% forecast) and a PostgreSQL storage alert, sent to `ALERT_EMAIL`. |
 
@@ -52,6 +52,16 @@ For manual setup:
 
 The beta was first attempted in Sweden Central, where PostgreSQL Burstable capacity was unavailable. A resource group cannot change region, and Key Vault and registry names stay reserved after deletion, so North Europe uses a new resource group (`rg-perks-and-pawns-beta-neu`) and a new stack (`perks-and-pawns-beta-neu`). Set `AZURE_RESOURCE_GROUP` to the new group. The earlier stack `perks-and-pawns-beta` and its group `rg-perks-and-pawns-beta` hold no database or game data; remove them with `az stack sub delete --name perks-and-pawns-beta --action-on-unmanage deleteAll`. Key Vault keeps the deleted vault for 30 days.
 
+### Discord sign-in (optional)
+
+Sign-in is off until both a client ID and secret are configured; a deployment without them still serves games.
+
+1. Deploy once without Discord to learn the app address (the **Deploy beta** summary prints it), or use `https://ca-<appName>.<environment default domain>`. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application, copy its client ID and client secret, and under **OAuth2 > Redirects** add `<public URL>/api/auth/discord/callback`. If you serve the app from a custom domain, set the repository variable `PUBLIC_URL` (for example `https://play.example.com`) and register that address instead.
+2. Add the repository variable `DISCORD_CLIENT_ID` and the `beta` environment secret `DISCORD_CLIENT_SECRET`, then run **Deploy beta**. The secret is stored in Key Vault as `discord-client-secret` and surfaced to the web app as `DISCORD_CLIENT_SECRET`; the app also receives `DISCORD_CLIENT_ID` and `PUBLIC_URL`. Only the `openid` scope is requested.
+3. To rotate the secret, create a new one in the Developer Portal, update the GitHub secret, run **Deploy beta** and restart the app revision (`az containerapp revision restart`) so it reads the new value.
+
+Sign-in cookies are marked `Secure` and use the `__Host-` prefix because `PUBLIC_URL` is HTTPS.
+
 ## Releasing
 
 Run **Deploy beta** from the Actions tab on `main`.
@@ -75,7 +85,7 @@ Migrations must stay backward compatible with the previous release, because the 
 - **Rollback:** `az containerapp ingress traffic set -g <rg> -n ca-<appName> --revision-weight <previous-revision>=100`. The previous revision name is in the workflow summary; `az containerapp revision list -g <rg> -n ca-<appName> -o table` lists recent ones.
 - **Logs:** Container Apps console logs are in the Log Analytics workspace (`ContainerAppConsoleLogs_CL`). The server never logs seat tokens, invite URLs or board state.
 - **Rotate database passwords:** update the GitHub secrets and run **Deploy beta**; the migrate job resets the runtime role password and Key Vault receives the new values. Restart the app revision afterwards (`az containerapp revision restart`) so it reads the new secret. Changing the administrator password is applied by the Bicep deployment.
-- **Cleanup:** the hourly `cleanup` job deletes unfinished games inactive for 24 hours and seat credentials for finished games inactive for 24 hours. Finished games and their events are never deleted by the application.
+- **Cleanup:** the hourly `cleanup` job deletes unfinished games inactive for 24 hours, seat credentials for finished games inactive for 24 hours, expired sign-in sessions, and accounts that never chose a username within 24 hours. Finished games and their events are never deleted by the application.
 - **Scaling:** keep one replica until load is measured. Games are safe to share across replicas, but room-creation rate limits are per replica.
 
 ## Backups, restore and retained history
@@ -89,3 +99,5 @@ Point-in-time restore covers the last 7 days (configurable up to 35). Finished g
 ## Database schema
 
 `games` holds the current versioned JSON snapshot of each game, its revision, status and result. `game_seats` holds a SHA-256 digest of each player's seat token and when it was last used. `game_events` is the ordered history of each game (created, joined, setup, bans, power offers and uses, moves, result). Every accepted action locks its game row and commits the snapshot and its events in one transaction, so concurrent requests cannot overwrite each other. `feedback` stores submitted messages and their creation times separately; the application role can insert feedback but cannot read it. Feedback is not removed by the game cleanup job.
+
+Accounts hold the minimum needed to recognize a returning player. `users` has a random ID, the chosen username (unique regardless of case; empty until chosen) and a creation time. `user_identities` links an identity provider and its opaque subject identifier (Discord's user ID) to a user; no name, email, avatar or token from the provider is stored. `user_sessions` holds a SHA-256 digest of each sign-in session token and its expiry. Deleting a user cascades to its identities and sessions.

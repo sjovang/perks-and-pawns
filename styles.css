@@ -16,7 +16,9 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 3px soli
 
 .topbar { min-height: 52px; padding: 0 clamp(20px, 5vw, 72px); display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #52434b; background: #2a242d; }
 .topbar > :focus-visible { outline-offset: 0; }
-.topbar-actions { display: flex; align-items: center; }
+.topbar-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.sign-in-links { display: contents; }
+.profile-button { max-width: 18ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brand { min-height: 44px; color: inherit; text-decoration: none; display: flex; align-items: center; gap: 11px; }
 .brand-mark { width: 36px; height: 36px; display: grid; place-items: center; color: #342831; background: var(--accent); border-radius: 8px; }
 .brand-mark svg { width: 25px; height: 25px; }
@@ -194,12 +196,25 @@ h2, p { margin: 0; }
 .feedback-form { clear: both; display: grid; gap: 8px; padding-top: 16px; }
 .feedback-form > p:first-child { color: #ead9cf; line-height: 1.5; }
 .feedback-form label { margin-top: 8px; font-weight: 700; }
-.feedback-form textarea { width: 100%; resize: vertical; padding: 10px; border: 1px solid #bc988b; background: #211d25; color: var(--ink); font: inherit; line-height: 1.5; }
-.feedback-form textarea:focus-visible { outline: 3px solid #f1bd8f; outline-offset: 3px; }
+.feedback-form :is(textarea, input) { width: 100%; resize: vertical; padding: 10px; border: 1px solid #bc988b; background: #211d25; color: var(--ink); font: inherit; line-height: 1.5; }
+.feedback-form input { min-height: 44px; resize: none; }
+.feedback-form :is(textarea, input):focus-visible { outline: 3px solid #f1bd8f; outline-offset: 3px; }
+.feedback-form input[aria-invalid="true"] { border-color: #ffb27d; }
 .feedback-hint { color: #ead9cf; font-size: 13px; }
-#feedback-status:not(:empty) { color: #ffddbc; line-height: 1.4; }
+#feedback-status:not(:empty), .form-status:not(:empty) { color: #ffddbc; line-height: 1.4; }
+.form-status:empty { margin: 0; }
 .feedback-form .power-confirm { justify-self: start; margin-top: 4px; }
 .feedback-form .power-confirm:disabled { opacity: .72; cursor: wait; }
+.feedback-form .power-actions { align-items: center; margin-top: 8px; }
+.feedback-form .power-actions .power-confirm { margin-top: 0; }
+.profile-body { clear: both; padding-top: 16px; }
+.profile-body > div { display: grid; gap: 8px; }
+.profile-body [hidden] { display: none; }
+.profile-fields { display: grid; gap: 2px; margin: 0; padding-bottom: 8px; }
+.profile-fields dt { color: #ead9cf; font-size: 13px; font-weight: 600; }
+.profile-fields dd { margin: 0; font-family: var(--mono); font-size: 20px; overflow-wrap: anywhere; }
+.profile-delete h3 { margin: 0; font-size: 20px; letter-spacing: -.02em; }
+.profile-delete p { color: #ead9cf; font-size: 15px; line-height: 1.5; }
 .field-manual { clear: both; display: grid; gap: 12px; padding-top: 16px; }
 .field-manual section { border-top: 1px solid #80646a; padding-top: 12px; }
 .field-manual h3 { margin: 0 0 4px; font-size: 16px; }

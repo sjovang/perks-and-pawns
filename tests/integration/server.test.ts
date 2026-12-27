@@ -3,9 +3,12 @@ import type { AddressInfo } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createHandler, RateLimiter } from '../../server/app';
+import { AccountStore } from '../../server/accounts';
 import { createPool, ensureAppRole, migrate } from '../../server/db';
+import type { AuthConfig } from '../../server/oidc';
 import { GameStore } from '../../server/store';
 import { powers } from '../../src/powerups';
+import { startFakeIdp, type FakeIdp } from '../fake-idp';
 
 // Requires a PostgreSQL role that can create databases, e.g. TEST_DATABASE_URL=postgres://postgres:pass@127.0.0.1:5432/postgres
 const adminUrl = process.env.TEST_DATABASE_URL;
@@ -20,9 +23,12 @@ const urlFor = (user?: { name: string; password: string }) => {
 type Instance = { url: string; pool: pg.Pool; server: Server };
 const instances: Instance[] = [];
 
-async function startInstance(options: { limiter?: RateLimiter; feedbackLimiter?: RateLimiter; user?: { name: string; password: string } } = {}): Promise<Instance> {
+async function startInstance(options: { limiter?: RateLimiter; feedbackLimiter?: RateLimiter; authLimiter?: RateLimiter; auth?: AuthConfig; user?: { name: string; password: string } } = {}): Promise<Instance> {
   const pool = createPool({ connectionString: urlFor(options.user), max: 4 });
-  const handler = createHandler(new GameStore(pool), { staticRoot: 'dist', limiter: options.limiter, feedbackLimiter: options.feedbackLimiter });
+  const handler = createHandler(new GameStore(pool), {
+    staticRoot: 'dist', limiter: options.limiter, feedbackLimiter: options.feedbackLimiter, authLimiter: options.authLimiter,
+    ...(options.auth ? { accounts: new AccountStore(pool), auth: options.auth } : {}),
+  });
   const server = createServer((req, res) => void handler(req, res));
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const instance = { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, pool, server };
@@ -69,7 +75,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await call(before.url, '/healthz')).status).toBe(200);
     expect((await call(before.url, '/readyz')).status).toBe(503);
     const results = await Promise.all([migrate(db), migrate(db), migrate(db)]);
-    expect(results.flat()).toEqual([1, 2]);
+    expect(results.flat()).toEqual([1, 2, 3, 4]);
     expect(await migrate(db)).toEqual([]);
     expect((await call(before.url, '/readyz')).status).toBe(200);
     await stopInstance(before);
@@ -429,5 +435,142 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const statuses = [];
     for (let i = 0; i < 3; i++) statuses.push((await call(server.url, '/api/rooms', { method: 'POST' })).status);
     expect(statuses).toEqual([201, 201, 429]);
+  });
+
+  describe('accounts', () => {
+    const origin = 'http://localhost:3000';
+    let idp: FakeIdp;
+    let app: Instance;
+    const user = { name: 'night_gambit_test_app', password: `pw-${Date.now()}'"` };
+
+    beforeAll(async () => {
+      idp = await startFakeIdp();
+      await ensureAppRole(db, user.name, user.password);
+      app = await startInstance({ user, auth: { publicUrl: new URL(origin), providers: [idp.provider] } });
+    });
+    afterAll(() => idp.close());
+
+    const cookieHeader = (response: Response) => response.headers.getSetCookie().map(value => value.split(';')[0]).filter(value => !value.endsWith('=')).join('; ');
+    const get = (path: string, cookie = '') => fetch(app.url + path, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+    const send = async (cookie: string, path: string, method: string, body?: unknown, headers: Record<string, string> = {}) => {
+      const response = await fetch(app.url + path, {
+        method, redirect: 'manual', body: body === undefined ? undefined : JSON.stringify(body),
+        headers: { cookie, origin, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
+      });
+      return { status: response.status, body: await response.json(), response };
+    };
+    const session = async (cookie: string) => (await (await get('/api/auth/session', cookie)).json());
+
+    async function signIn(subject: string, game = '') {
+      const login = await get(`/api/auth/discord/login${game ? `?game=${game}` : ''}`);
+      expect(login.status).toBe(302);
+      const params = idp.approve(login.headers.get('location')!, subject);
+      const callback = await get(`/api/auth/discord/callback?${params}`, cookieHeader(login));
+      return { callback, cookie: cookieHeader(callback) };
+    }
+
+    it('signs in with OpenID Connect, asks for a unique username once and recognizes the player on return', async () => {
+      expect(await session('')).toEqual({ providers: [{ id: 'discord', name: 'Discord' }], user: null });
+      const first = await signIn('subject-1', 'abc_123');
+      expect(first.callback.headers.get('location')).toBe('/?game=abc_123');
+      const attributes = first.callback.headers.getSetCookie().find(value => value.startsWith('pp_session='))!;
+      expect(attributes).toMatch(/HttpOnly/);
+      expect(attributes).toMatch(/SameSite=Lax/);
+      expect(await session(first.cookie)).toMatchObject({ user: { username: null } });
+
+      for (const username of ['abcde', 'has space', 'a@b.example', '_x_y_z_', 7, null]) {
+        expect((await send(first.cookie, '/api/auth/username', 'POST', { username })).status).toBe(400);
+      }
+      expect(await send(first.cookie, '/api/auth/username', 'POST', { username: 'Rook_Fan' })).toMatchObject({ status: 200, body: { user: { username: 'Rook_Fan' } } });
+      expect((await send(first.cookie, '/api/auth/username', 'POST', { username: 'Another' })).status).toBe(409);
+
+      const second = await signIn('subject-2');
+      expect(await send(second.cookie, '/api/auth/username', 'POST', { username: 'rook_FAN' })).toMatchObject({ status: 409, body: { error: 'That username is taken.' } });
+      expect((await send(second.cookie, '/api/auth/username', 'POST', { username: 'Knight-2' })).status).toBe(200);
+
+      expect(await send(first.cookie, '/api/auth/logout', 'POST')).toMatchObject({ status: 200 });
+      expect(await session(first.cookie)).toMatchObject({ user: null });
+      const returning = await signIn('subject-1');
+      expect(await session(returning.cookie)).toMatchObject({ user: { username: 'Rook_Fan' } });
+      expect((await db.query("SELECT count(*)::int AS count FROM user_identities WHERE subject = 'subject-1'")).rows[0].count).toBe(1);
+    });
+
+    it('refuses offensive usernames without claiming them and enforces the length limits in the database', async () => {
+      const { cookie } = await signIn('subject-policy');
+      for (const username of ['fuck_you_99', 'Big_Ass_Lord', 'sh1tposter', 'Hitler_Fan', 'xX-kys-Xx', 'f_u_c_k_chess']) {
+        expect(await send(cookie, '/api/auth/username', 'POST', { username })).toMatchObject({ status: 422, body: { error: 'That username isn’t available. Try a different one.' } });
+      }
+      expect(await session(cookie)).toMatchObject({ user: { username: null } });
+      expect((await send(cookie, '/api/auth/username', 'POST', { username: 'Scunthorpe_Rook' })).status).toBe(200);
+
+      const insert = (username: string) => db.query('INSERT INTO users (id, username) VALUES (gen_random_uuid(), $1)', [username]);
+      await expect(insert('abcde')).rejects.toMatchObject({ code: '23514' });
+      await expect(insert('a'.repeat(33))).rejects.toMatchObject({ code: '23514' });
+      await insert('abcdef');
+      await insert('b'.repeat(32));
+      await db.query("DELETE FROM users WHERE username IN ('abcdef', $1)", ['b'.repeat(32)]);
+    });
+
+    it('stores nothing beyond the provider subject, a chosen username and hashed session tokens', async () => {
+      const { rows } = await db.query<{ table_name: string; column_name: string }>(
+        `SELECT table_name, column_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name IN ('users', 'user_identities', 'user_sessions') ORDER BY table_name, column_name`,
+      );
+      const columns: Record<string, string[]> = {};
+      for (const row of rows) (columns[row.table_name] ??= []).push(row.column_name);
+      expect(columns).toEqual({
+        user_identities: ['provider', 'subject', 'user_id'],
+        user_sessions: ['expires_at', 'token_hash', 'user_id'],
+        users: ['created_at', 'id', 'username'],
+      });
+      const { cookie } = await signIn('subject-hash');
+      const token = cookie.split('=')[1];
+      expect((await db.query('SELECT 1 FROM user_sessions WHERE token_hash = $1', [Buffer.from(token)])).rowCount).toBe(0);
+    });
+
+    it('rejects forged or cross-site sign-in callbacks and account changes', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const login = await get('/api/auth/discord/login');
+      const params = idp.approve(login.headers.get('location')!, 'subject-forged');
+      const orphan = await get(`/api/auth/discord/callback?${params}`);
+      expect(orphan.headers.get('location')).toBe('/?signin=failed');
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining('not started in this browser'));
+      logged.mockRestore();
+      expect(orphan.headers.getSetCookie().some(value => value.startsWith('pp_session=') && !value.startsWith('pp_session=;'))).toBe(false);
+      const cancelled = await get(`/api/auth/discord/callback?error=access_denied&state=${params.get('state')}`, cookieHeader(login));
+      expect(cancelled.headers.get('location')).toBe('/?signin=cancelled');
+
+      const { cookie } = await signIn('subject-origin');
+      expect((await send(cookie, '/api/auth/username', 'POST', { username: 'Intruder' }, { origin: 'https://evil.example' })).status).toBe(403);
+      expect((await send(cookie, '/api/auth/account', 'DELETE', undefined, { origin: 'null' })).status).toBe(403);
+      expect((await send('', '/api/auth/username', 'POST', { username: 'Nobody' })).status).toBe(401);
+      expect((await get('/api/auth/nope/login')).status).toBe(404);
+      expect(await session(cookie)).toMatchObject({ user: { username: null } });
+    });
+
+    it('deletes an account with its sign-in link and sessions, and limits sign-in attempts', async () => {
+      const { cookie } = await signIn('subject-delete');
+      await send(cookie, '/api/auth/username', 'POST', { username: 'Temporary' });
+      expect((await send(cookie, '/api/auth/account', 'DELETE')).status).toBe(200);
+      expect(await session(cookie)).toMatchObject({ user: null });
+      expect((await db.query("SELECT 1 FROM user_identities WHERE subject = 'subject-delete'")).rowCount).toBe(0);
+      expect((await db.query("SELECT 1 FROM users WHERE username = 'Temporary'")).rowCount).toBe(0);
+      expect((await send(cookie, '/api/auth/account', 'DELETE')).status).toBe(401);
+      const again = await signIn('subject-delete');
+      expect(await session(again.cookie)).toMatchObject({ user: { username: null } });
+
+      const limited = await startInstance({ authLimiter: new RateLimiter(1, 60_000), auth: { publicUrl: new URL(origin), providers: [idp.provider] } });
+      const login = () => fetch(`${limited.url}/api/auth/discord/login`, { redirect: 'manual' });
+      expect((await login()).headers.get('location')).toContain(`${idp.provider.issuer}/authorize?`);
+      expect((await login()).headers.get('location')).toBe('/?signin=throttled');
+    });
+
+    it('cleans up expired sessions and accounts that never chose a username', async () => {
+      await db.query("INSERT INTO users (id, created_at) VALUES ('00000000-0000-4000-8000-000000000001', now() - interval '25 hours')");
+      await db.query("INSERT INTO users (id, username, created_at) VALUES ('00000000-0000-4000-8000-000000000002', 'OldTimer', now() - interval '90 days')");
+      await db.query(`INSERT INTO user_sessions (token_hash, user_id, expires_at) VALUES ('\\x01', '00000000-0000-4000-8000-000000000002', now() - interval '1 minute')`);
+      expect(await new AccountStore(db).cleanup()).toEqual({ sessions: 1, accounts: 1 });
+      expect((await db.query("SELECT username FROM users WHERE id = '00000000-0000-4000-8000-000000000002'")).rows).toEqual([{ username: 'OldTimer' }]);
+    });
   });
 });

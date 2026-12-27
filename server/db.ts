@@ -73,10 +73,50 @@ export const migrations: { version: number; name: string; sql: string }[] = [
       );
     `,
   },
+  {
+    version: 3,
+    name: 'accounts',
+    // The only personal data kept is the provider's opaque subject identifier and the player's chosen username.
+    sql: `
+      CREATE TABLE users (
+        id uuid PRIMARY KEY,
+        username text CHECK (username ~ '^[A-Za-z0-9][A-Za-z0-9_-]{2,19}$'),
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE UNIQUE INDEX users_username_key ON users (lower(username));
+      CREATE INDEX users_unclaimed_idx ON users (created_at) WHERE username IS NULL;
+
+      CREATE TABLE user_identities (
+        provider text NOT NULL,
+        subject text NOT NULL,
+        user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        PRIMARY KEY (provider, subject)
+      );
+      CREATE INDEX user_identities_user_idx ON user_identities (user_id);
+
+      CREATE TABLE user_sessions (
+        token_hash bytea PRIMARY KEY,
+        user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        expires_at timestamptz NOT NULL
+      );
+      CREATE INDEX user_sessions_user_idx ON user_sessions (user_id);
+      CREATE INDEX user_sessions_expires_idx ON user_sessions (expires_at);
+    `,
+  },
+  {
+    version: 4,
+    name: 'username-length',
+    // NOT VALID enforces the new 6-32 character rule on every write without rejecting names chosen under the earlier 3-20 rule.
+    sql: `
+      ALTER TABLE users DROP CONSTRAINT users_username_check;
+      ALTER TABLE users ADD CONSTRAINT users_username_check
+        CHECK (username ~ '^[A-Za-z0-9][A-Za-z0-9_-]{5,31}$') NOT VALID;
+    `,
+  },
 ];
 
 export const latestSchemaVersion = Math.max(...migrations.map(migration => migration.version));
-const appTables = ['games', 'game_seats', 'game_events'];
+const appTables = ['games', 'game_seats', 'game_events', 'users', 'user_identities', 'user_sessions'];
 
 export async function migrate(pool: pg.Pool, log: (message: string) => void = () => {}): Promise<number[]> {
   const client = await pool.connect();

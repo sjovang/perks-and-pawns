@@ -1,4 +1,5 @@
 import { createPool, ensureAppRole, migrate } from './db';
+import { AccountStore } from './accounts';
 import { GameStore } from './store';
 
 const command = process.argv[2];
@@ -16,6 +17,8 @@ try {
   } else if (command === 'cleanup') {
     const removed = await new GameStore(pool).cleanup();
     console.log(`Removed ${removed.games} expired unfinished games and ${removed.seats} expired seat credentials.`);
+    const accounts = await new AccountStore(pool).cleanup();
+    console.log(`Removed ${accounts.sessions} expired sign-in sessions and ${accounts.accounts} accounts that never chose a username.`);
   } else {
     console.error('Usage: cli <migrate|cleanup>');
     process.exitCode = 2;

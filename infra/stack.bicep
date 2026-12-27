@@ -11,12 +11,17 @@ param image string = ''
 param appImage string = ''
 param alertEmail string = ''
 param budgetStartDate string = ''
+param discordClientId string = ''
+param publicUrl string = ''
 
 @secure()
 param postgresAdminPassword string
 
 @secure()
 param appDbPassword string
+
+@secure()
+param discordClientSecret string = ''
 
 resource betaResourceGroup 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   name: resourceGroupName
@@ -37,6 +42,9 @@ module beta 'main.bicep' = {
     appDbPassword: appDbPassword
     alertEmail: alertEmail
     budgetStartDate: budgetStartDate
+    discordClientId: discordClientId
+    discordClientSecret: discordClientSecret
+    publicUrl: publicUrl
   }
 }
 
