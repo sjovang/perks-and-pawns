@@ -178,10 +178,30 @@ export const migrations: { version: number; name: string; sql: string }[] = [
         CHECK (avatar IN ('king', 'queen', 'rook', 'bishop', 'knight', 'pawn'));
     `,
   },
+  {
+    version: 9,
+    name: 'discord-challenges',
+    // A direct challenge sent from Discord. It keeps only the two Discord user IDs (the same opaque subjects Discord
+    // sign-in stores) and which side each player took; the game row is created when the first player accepts.
+    sql: `
+      CREATE TABLE game_challenges (
+        id text PRIMARY KEY,
+        host_subject text NOT NULL,
+        opponent_subject text NOT NULL CHECK (opponent_subject <> host_subject),
+        game_id text UNIQUE REFERENCES games (id) ON DELETE CASCADE,
+        host_side text CHECK (host_side IN ('white', 'black')),
+        opponent_side text CHECK (opponent_side IN ('white', 'black')),
+        status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'cancelled')),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        expires_at timestamptz NOT NULL
+      );
+      CREATE INDEX game_challenges_expires_idx ON game_challenges (expires_at);
+    `,
+  },
 ];
 
 export const latestSchemaVersion = Math.max(...migrations.map(migration => migration.version));
-const appTables = ['games', 'game_seats', 'game_events', 'game_players', 'users', 'user_identities', 'user_sessions', 'rating_history'];
+const appTables = ['games', 'game_seats', 'game_events', 'game_players', 'users', 'user_identities', 'user_sessions', 'rating_history', 'game_challenges'];
 
 export async function migrate(pool: pg.Pool, log: (message: string) => void = () => {}): Promise<number[]> {
   const client = await pool.connect();

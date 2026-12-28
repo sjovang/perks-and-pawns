@@ -8,7 +8,7 @@ web
 
 ## Users
 
-Two players play from separate browsers using a private invite link. The primary situation is a casual or enthusiast chess match disrupted by roguelike mechanics.
+Two players play from separate browsers using a private invite link, or a challenge sent from Discord with `/challenge`. The primary situation is a casual or enthusiast chess match disrupted by roguelike mechanics.
 
 ## Product Purpose
 

@@ -96,6 +96,7 @@ Configure the [Deploy workflow](../.github/workflows/deploy-beta.yml) inputs und
 | `PRODUCTION_CUSTOM_DOMAIN` | Variable | Optional, production only | Public hostname without a scheme or path (e.g. `play.example.com`). The workflow finds a matching managed certificate in production's Container Apps environment when no certificate ID is set. |
 | `PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID` | Variable | Optional, production only | Full Azure resource ID of a certificate covering `PRODUCTION_CUSTOM_DOMAIN`, in production's Container Apps environment. Omit to use a matching managed certificate already in the environment. |
 | `DISCORD_CLIENT_ID` | Variable | Optional | Application ID from the Discord Developer Portal. Set with `DISCORD_CLIENT_SECRET` to enable sign-in. |
+| `DISCORD_PUBLIC_KEY` | Variable | Optional | Public key from the same Discord application. With sign-in enabled, turns on the `/challenge` command. Set the app's **Interactions Endpoint URL** to `https://<public address>/api/discord/interactions` after deploying, then run `npm run discord:register` once with the Discord ID and secret. |
 | `DISCORD_CLIENT_SECRET` | Secret | Optional | Client secret from the same Discord application. Leave both Discord inputs unset to disable sign-in. |
 | `FEEDBACK_ADMIN_PASSWORD` | Secret | Optional | Strong, unique password for the `feedback` user at `/feedback`. Unset disables review. |
 

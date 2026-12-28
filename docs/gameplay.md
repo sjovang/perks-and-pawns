@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [Contributing](../CONTRIBUTING.md) · [Azure deployment](deployment.md)
 
-[Setup](#match-setup) · [Controls](#board-controls) · [Fog](#fog-of-war) · [Power-ups](#power-ups) · [End of game](#end-of-game) · [Profiles and ratings](#profiles-and-ratings)
+[Setup](#match-setup) · [Discord challenges](#discord-challenges) · [Controls](#board-controls) · [Fog](#fog-of-war) · [Power-ups](#power-ups) · [End of game](#end-of-game) · [Profiles and ratings](#profiles-and-ratings)
 
 ## Match setup
 
@@ -26,6 +26,18 @@ flowchart TD
 
 Anyone with the invite can claim the empty second seat. Share it privately.
 Return to the lobby to start a game with a new setup and draft.
+
+## Discord challenges
+
+When the server has Discord sign-in and the `/challenge` command enabled, you can challenge someone without copying a link. Add the Perks & Pawns app to your Discord account (**Add to my apps**). Then, in a DM or group DM, run `/challenge` and pick your opponent with Discord's user picker. Only you need the app installed. The app never reads your friend list.
+
+| Step | What happens |
+| --- | --- |
+| Send | The app posts a message that mentions your opponent and has an **Open challenge** button. |
+| Open | Each of you opens the challenge and signs in with Discord. A new player chooses a username first. Opening the link doesn't take a seat. |
+| Accept | Only the two Discord accounts in the challenge can take a seat. The first to accept creates the game and does the setup; the other joins when they accept. Anyone else who opens the link is asked to sign in with the challenged account, and the game's own link refuses them. |
+| Play | The game then works like any other. It's rated when both seats belong to different signed-in accounts. Opening the challenge again from another browser moves your seat there, and the previous browser loses access. |
+| Cancel or expire | The sender can cancel until the opponent accepts. A challenge expires 24 hours after it's sent unless both players have accepted. |
 
 ## Board controls
 
@@ -149,3 +161,4 @@ Older games use verified move and power history for draw tracking where availabl
 | Finished games | Games and moves are kept indefinitely by the app and survive restarts and redeployments. Seat access expires after 24 hours without opening the game. |
 | Sign-in sessions | Expire after 30 days. Only token digests are stored for sessions and game seats. Accounts that never choose a username are removed after 24 hours. |
 | Discord data | Only the `openid` scope is requested. The app keeps the opaque user ID, not your name, email, avatar, or Discord handle. The access token is discarded. |
+| Discord challenges | A challenge stores the two Discord user IDs, the game it created, and its status. It doesn't store names or message text. It's deleted 24 hours after it was sent; if one player never accepted, the waiting game is deleted too. |

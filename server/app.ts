@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
-import { timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual, type KeyObject } from 'node:crypto';
 import { GameStore, HttpError, type HistoryCursor, type ProfileResponse, type RoomAction } from './store';
 import { AccountStore, SESSION_TTL_SECONDS } from './accounts';
 import { OidcClient, OidcError, type AuthConfig } from './oidc';
@@ -11,6 +11,8 @@ import { feedbackPage } from './feedback';
 import { isReactionEmoji } from '../src/reactions';
 import { isPieceType, isPromotion, type MoveInput, type Square } from '../src/game';
 import { isPowerId } from '../src/powerups';
+import { challengeIdPattern, type ChallengeStore } from './challenges';
+import { handleInteraction, verifyDiscordRequest } from './discord';
 
 const securityHeaders = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
 const mime: Record<string, string> = {
@@ -55,12 +57,19 @@ function setCookie(name: string, value: string, options: { maxAge: number; path?
   return `${name}=${value}; Path=${options.path ?? '/'}; Max-Age=${options.maxAge}; HttpOnly; SameSite=Lax${options.secure ? '; Secure' : ''}`;
 }
 
-async function readBody(req: IncomingMessage): Promise<unknown> {
-  let data = '';
-  for await (const chunk of req) {
-    data += chunk;
-    if (data.length > 16384) throw new HttpError(413, 'Request too large.');
+async function readText(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > 16384) throw new HttpError(413, 'Request too large.');
+    chunks.push(chunk);
   }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  const data = await readText(req);
   try {
     return JSON.parse(data || '{}');
   } catch {
@@ -120,6 +129,11 @@ export type AppOptions = {
   authLimiter?: RateLimiter; isShuttingDown?: () => boolean; accounts?: AccountStore; auth?: AuthConfig;
   /** Origin players use to reach the server; makes the Open Graph URLs in index.html absolute. */
   publicOrigin?: string;
+  /** Direct challenges; requires sign-in. */
+  challenges?: ChallengeStore;
+  /** Discord application public key; enables the `/challenge` interactions endpoint. */
+  discordPublicKey?: KeyObject;
+  challengeLimiter?: RateLimiter;
 };
 
 export const publicOriginToken = '__PUBLIC_ORIGIN__';
@@ -138,12 +152,14 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
   // The __Host- prefix pins the session cookie to this exact host over HTTPS; it cannot be used over plain-HTTP development.
   const sessionCookie = secure ? '__Host-pp_session' : 'pp_session';
   const clients = new Map((auth?.providers ?? []).map(provider => [provider.id, new OidcClient(provider, `${auth!.publicUrl.origin}/api/auth/${provider.id}/callback`)]));
-  const loginCookies = { login: 'pp_login', game: 'pp_login_game', page: 'pp_login_page' };
+  const loginCookies = { login: 'pp_login', game: 'pp_login_game', page: 'pp_login_page', challenge: 'pp_login_challenge' };
+  const { challenges, discordPublicKey } = options;
+  const challengeLimiter = options.challengeLimiter ?? new RateLimiter(Number(process.env.CHALLENGE_RATE_LIMIT || 20), 10 * 60 * 1000);
   const authCookiePath = '/api/auth';
 
   const clearSession = () => setCookie(sessionCookie, '', { maxAge: 0, secure });
-  const home = (game?: string, signin?: string, page = '/') => {
-    const query = new URLSearchParams({ ...(game ? { game } : {}), ...(signin ? { signin } : {}) }).toString();
+  const home = (game?: string, signin?: string, page = '/', challenge?: string) => {
+    const query = new URLSearchParams({ ...(game ? { game } : {}), ...(challenge && !game ? { challenge } : {}), ...(signin ? { signin } : {}) }).toString();
     return query ? `${page}?${query}` : page;
   };
 
@@ -178,11 +194,14 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
         if (!authLimiter.allow(clientKey(req, trustProxy))) return go(home(undefined, 'throttled', page));
         const requested = url.searchParams.get('game');
         const game = requested && gameIdPattern.test(requested) ? requested : '';
+        const requestedChallenge = url.searchParams.get('challenge');
+        const challenge = !game && requestedChallenge && challengeIdPattern.test(requestedChallenge) ? requestedChallenge : '';
         try {
           const started = await client.begin();
           return go(started.url, [
             setCookie(loginCookies.login, started.cookie, { maxAge: 600, path: authCookiePath, secure }),
             setCookie(loginCookies.game, game, { maxAge: game ? 600 : 0, path: authCookiePath, secure }),
+            setCookie(loginCookies.challenge, challenge, { maxAge: challenge ? 600 : 0, path: authCookiePath, secure }),
             setCookie(loginCookies.page, page === '/profile' ? 'profile' : '', { maxAge: page === '/profile' ? 600 : 0, path: authCookiePath, secure }),
           ]);
         } catch (error) {
@@ -193,21 +212,24 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
       const returned = cookies.get(loginCookies.game);
       const game = returned && gameIdPattern.test(returned) ? returned : undefined;
       const page = cookies.get(loginCookies.page) === 'profile' ? '/profile' : '/';
+      const returnedChallenge = cookies.get(loginCookies.challenge);
+      const challenge = returnedChallenge && challengeIdPattern.test(returnedChallenge) ? returnedChallenge : undefined;
       const spent = [
         setCookie(loginCookies.login, '', { maxAge: 0, path: authCookiePath, secure }),
         setCookie(loginCookies.game, '', { maxAge: 0, path: authCookiePath, secure }),
+        setCookie(loginCookies.challenge, '', { maxAge: 0, path: authCookiePath, secure }),
         setCookie(loginCookies.page, '', { maxAge: 0, path: authCookiePath, secure }),
       ];
-      if (!authLimiter.allow(clientKey(req, trustProxy))) return go(home(game, 'throttled', page), spent);
+      if (!authLimiter.allow(clientKey(req, trustProxy))) return go(home(game, 'throttled', page, challenge), spent);
       try {
         const subject = await client.complete(url.searchParams, cookies.get(loginCookies.login));
         const session = await accounts.signIn(client.provider.id, subject);
         if (token) await accounts.signOut(token);
-        return go(home(game, undefined, page), [...spent, setCookie(sessionCookie, session.token, { maxAge: SESSION_TTL_SECONDS, secure })]);
+        return go(home(game, undefined, page, challenge), [...spent, setCookie(sessionCookie, session.token, { maxAge: SESSION_TTL_SECONDS, secure })]);
       } catch (error) {
         const denied = error instanceof OidcError && error.denied;
         if (!denied) console.error(`Sign-in failed: ${describe(error)}`);
-        return go(home(game, denied ? 'cancelled' : 'failed', page), spent);
+        return go(home(game, denied ? 'cancelled' : 'failed', page, challenge), spent);
       }
     }
     if (url.pathname === '/api/profile') {
@@ -323,6 +345,40 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
       }
       await store.submitFeedback(message);
       return json(res, 201, { ok: true });
+    }
+    if (url.pathname === '/api/discord/interactions') {
+      if (!discordPublicKey || !challenges || !auth) return json(res, 404, { error: 'Not found.' });
+      if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed.' });
+      const raw = await readText(req);
+      const header = (name: string) => { const value = req.headers[name]; return typeof value === 'string' ? value : undefined; };
+      if (!verifyDiscordRequest(discordPublicKey, header('x-signature-ed25519'), header('x-signature-timestamp'), raw)) {
+        return json(res, 401, { error: 'Invalid request signature.' });
+      }
+      let body: unknown;
+      try { body = JSON.parse(raw); } catch { return json(res, 400, { error: 'Invalid JSON.' }); }
+      return json(res, 200, await handleInteraction(body, {
+        allow: host => challengeLimiter.allow(`discord:${host}`),
+        create: async ({ host, opponent }) => (await challenges.create(host, opponent)).id,
+        link: id => `${auth.publicUrl.origin}/?challenge=${id}`,
+      }));
+    }
+    const challengeRoute = /^\/api\/challenges\/([A-Za-z0-9_-]{1,64})(\/accept)?$/.exec(url.pathname);
+    if (challengeRoute) {
+      if (!challenges || !signedInUser || !auth) return json(res, 404, { error: 'Not found.' });
+      const [, id, accept] = challengeRoute;
+      if (!challengeIdPattern.test(id)) return json(res, 404, { error: 'This challenge doesn’t exist or was removed.' });
+      const allowed = accept ? req.method === 'POST' : req.method === 'GET' || req.method === 'DELETE';
+      if (!allowed) return json(res, 405, { error: 'Method not allowed.' });
+      if (req.method !== 'GET') {
+        requireSameOrigin(req);
+        if (!authLimiter.allow(clientKey(req, trustProxy))) return json(res, 429, { error: 'Too many attempts. Try again later.' });
+      }
+      const userId = await signedInUser(req);
+      if (!userId) return json(res, 401, { error: 'Sign in with Discord to answer this challenge.' });
+      if (req.method === 'GET') return json(res, 200, await challenges.describe(id, userId));
+      if (accept) return json(res, 200, await challenges.accept(id, userId));
+      await challenges.cancel(id, userId);
+      return json(res, 200, { ok: true });
     }
     if (url.pathname === '/api/rooms' && req.method === 'POST') {
       if (!limiter.allow(clientKey(req, trustProxy))) return json(res, 429, { error: 'Too many new games. Try again later.' });

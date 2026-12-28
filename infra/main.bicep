@@ -59,6 +59,9 @@ param budgetStartDate string = ''
 @description('Discord application client ID. Discord sign-in is enabled only when this and discordClientSecret are both set. The redirect URI is https://<customDomain or Container Apps address>/api/auth/discord/callback.')
 param discordClientId string = ''
 
+@description('Discord application public key (hex). With Discord sign-in, enables the /challenge command; set the interactions endpoint URL to https://<customDomain or Container Apps address>/api/discord/interactions.')
+param discordPublicKey string = ''
+
 @secure()
 param discordClientSecret string = ''
 
@@ -262,6 +265,7 @@ var signInEnv = discordEnabled ? [
   { name: 'DISCORD_CLIENT_ID', value: discordClientId }
   { name: 'DISCORD_CLIENT_SECRET', secretRef: 'discord-client-secret' }
 ] : []
+var challengeEnv = discordEnabled && !empty(discordPublicKey) ? [{ name: 'DISCORD_PUBLIC_KEY', value: discordPublicKey }] : []
 var userIdentity = { type: 'UserAssigned', userAssignedIdentities: { '${identity.id}': {} } }
 
 resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployWorkloads && deployApp) {
@@ -304,7 +308,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployWorkloads && d
             { name: 'DB_POOL_MAX', value: '8' }
             { name: 'TRUST_PROXY', value: 'true' }
             { name: 'PUBLIC_URL', value: appPublicUrl }
-          ], feedbackEnv, signInEnv)
+          ], feedbackEnv, signInEnv, challengeEnv)
           probes: [
             { type: 'Liveness', httpGet: { path: '/healthz', port: 3000 }, periodSeconds: 15, failureThreshold: 3 }
             { type: 'Readiness', httpGet: { path: '/readyz', port: 3000 }, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3 }

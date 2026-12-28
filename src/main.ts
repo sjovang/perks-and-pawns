@@ -15,6 +15,7 @@ import { renderPowerCard } from './power-card';
 import { renderShowcase } from './showcase';
 import { initAccount } from './account';
 import { initProfile, seatKey } from './profile';
+import { initChallenge } from './challenge';
 
 type PlayerView = Omit<RoomView, 'opponentReaction'>;
 
@@ -110,6 +111,7 @@ let remote: PlayerView | null = null;
 const onProfilePage = location.pathname === '/profile';
 let roomId = onProfilePage ? null : new URLSearchParams(location.search).get('game');
 let secret = roomId ? localStorage.getItem(seatKey(roomId)) : null;
+const challengeId = onProfilePage || roomId !== null ? null : new URLSearchParams(location.search).get('challenge');
 let sending = false;
 let starting = false;
 let polling: number | undefined;
@@ -515,14 +517,14 @@ function ratingNotice(view: PlayerView): string {
 function renderPregame(view: PlayerView) {
   const setup = powerStage?.kind === 'setup';
   const banning = view.banned.length ? 'black' : 'white';
-  invitePanel.hidden = !view.host;
+  invitePanel.hidden = !view.host || view.challenge;
   setupPanel.hidden = !setup;
   setText(pregameTitle, setup ? 'Game setup' : !view.joined ? 'Waiting for your opponent'
     : view.phase === 'setup' ? 'Waiting for the host'
     : powerStage?.kind === 'ban' ? 'Power-up draft' : `Waiting for ${sideName(banning)} to ban a power`);
   setText(element('#pregame-detail'), setup
     ? `You’re ${sideName(view.side)}. ${view.joined ? 'Your opponent has joined.' : 'You can save settings before your opponent joins.'}`
-    : !view.joined ? 'Settings saved. The ban draft starts when your opponent joins.'
+    : !view.joined ? `Settings saved. The ban draft starts when your ${view.challenge ? 'Discord opponent accepts the challenge' : 'opponent joins'}.`
     : view.phase === 'setup' ? `You’re ${sideName(view.side)}. The ban draft follows game setup.`
     : `You’re ${sideName(view.side)}.${view.variant === 'chess960' ? ' Fischer Random start.' : ''} White moves first after both bans.`);
   setText(element('#pregame-rating'), ratingNotice(view));
@@ -1162,6 +1164,7 @@ function getRoomIssue(operation: RoomOperation, status: number, detail?: string)
   };
   if (operation === 'create') return { message: 'Couldn’t create a game. Check your connection and try again.', retry: 'create' };
   if (status === 404) return { message: 'This game has expired or no longer exists. Ask for a new invite or create a game from the lobby.' };
+  if (operation === 'join' && status === 403) return { message: 'This game is a direct Discord challenge. Open the challenge from Discord and sign in with the account it was sent to.' };
   if (status === 401 || status === 403) return { message: 'This browser can’t access your seat. Reopen the invite in the browser you used to join, or start a new game.' };
   if (operation === 'join' && status === 409) return { message: 'Both seats in this game are filled. Ask for a new invite, or reopen this link in the browser you joined from.' };
   if ((operation === 'join' || operation === 'view') && status === 400) return { message: 'This invite link isn’t valid. Check the full link or ask your friend to resend it.' };
@@ -1467,9 +1470,9 @@ function stopPolling() {
 async function start() {
   if (starting) return;
   if (roomId === null) {
-    lobby.hidden = onProfilePage;
+    lobby.hidden = onProfilePage || challengeId !== null;
     game.hidden = true;
-    if (!onProfilePage) renderShowcase(lobby);
+    if (!onProfilePage && challengeId === null) renderShowcase(lobby);
     return;
   }
   starting = true;
@@ -1601,5 +1604,24 @@ element('#confirm-concede').addEventListener('click', () => {
 });
 clearInteraction();
 const profile = onProfilePage ? initProfile({ onExpired: () => void account.refresh() }) : null;
-const account = initAccount({ currentGame: () => roomId, onProfilePage, onSession: session => profile?.update(session) });
+function openChallengeGame(seat: { id: string; token: string | null }) {
+  element<HTMLElement>('#challenge').hidden = true;
+  roomId = seat.id;
+  secret = seat.token;
+  const url = new URL(location.href);
+  url.searchParams.delete('challenge');
+  url.searchParams.set('game', seat.id);
+  history.replaceState(null, '', url);
+  void start();
+}
+const challenge = challengeId === null ? null : initChallenge({ id: challengeId, onSeat: openChallengeGame, onSignedOut: () => void account.refresh() });
+const account = initAccount({
+  currentGame: () => roomId,
+  currentChallenge: () => roomId === null ? challengeId : null,
+  onProfilePage,
+  onSession: session => {
+    profile?.update(session);
+    if (roomId === null) challenge?.update(session);
+  },
+});
 void start();

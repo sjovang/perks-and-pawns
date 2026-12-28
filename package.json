@@ -11,6 +11,7 @@
     "start": "node dist-server/server.mjs",
     "migrate": "tsx server/cli.ts migrate",
     "cleanup": "tsx server/cli.ts cleanup",
+    "discord:register": "tsx server/cli.ts discord-register",
     "test": "vitest run",
     "test:integration": "vitest run tests/integration"
   },
