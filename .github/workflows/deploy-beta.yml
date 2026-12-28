@@ -46,9 +46,8 @@ jobs:
             echo "::error::The selected environment's resource group variable is required."
             exit 1
           fi
-          if { [ -n "$CUSTOM_DOMAIN" ] && [ -z "$CUSTOM_DOMAIN_CERTIFICATE_ID" ]; } || \
-             { [ -z "$CUSTOM_DOMAIN" ] && [ -n "$CUSTOM_DOMAIN_CERTIFICATE_ID" ]; }; then
-            echo "::error::CUSTOM_DOMAIN and CUSTOM_DOMAIN_CERTIFICATE_ID must both be set or both be empty."
+          if [ -z "$CUSTOM_DOMAIN" ] && [ -n "$CUSTOM_DOMAIN_CERTIFICATE_ID" ]; then
+            echo "::error::CUSTOM_DOMAIN_CERTIFICATE_ID cannot be set without CUSTOM_DOMAIN."
             exit 1
           fi
       - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
@@ -56,6 +55,26 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Resolve managed custom-domain certificate
+        run: |
+          if [ -z "$CUSTOM_DOMAIN" ] || [ -n "$CUSTOM_DOMAIN_CERTIFICATE_ID" ]; then
+            exit 0
+          fi
+          environment_name="cae-$APP_NAME"
+          certificate_ids=$(az resource list --resource-group "$RESOURCE_GROUP" \
+            --resource-type Microsoft.App/managedEnvironments/managedCertificates --output json |
+            jq -r --arg environment "$environment_name" --arg domain "$CUSTOM_DOMAIN" \
+              '[.[] | select((.id | contains("/managedEnvironments/" + $environment + "/managedCertificates/")) and
+                ((.properties.subjectName // "") | ascii_downcase == ($domain | ascii_downcase))) | .id] | unique | .[]')
+          if [ -z "$certificate_ids" ]; then
+            echo "::error::No managed certificate for $CUSTOM_DOMAIN was found in $environment_name. Provision a managed certificate in this Container Apps environment, or set CUSTOM_DOMAIN_CERTIFICATE_ID."
+            exit 1
+          fi
+          if [ "$(printf '%s\n' "$certificate_ids" | wc -l | tr -d ' ')" -ne 1 ]; then
+            echo "::error::Multiple managed certificates for $CUSTOM_DOMAIN were found in $environment_name."
+            exit 1
+          fi
+          echo "CUSTOM_DOMAIN_CERTIFICATE_ID=$certificate_ids" >> "$GITHUB_ENV"
       - name: Preview infrastructure changes
         run: |
           az deployment sub what-if --location "$LOCATION" -f infra/stack.bicep \
@@ -87,9 +106,8 @@ jobs:
             echo "::error::The selected environment's resource group variable is required."
             exit 1
           fi
-          if { [ -n "$CUSTOM_DOMAIN" ] && [ -z "$CUSTOM_DOMAIN_CERTIFICATE_ID" ]; } || \
-             { [ -z "$CUSTOM_DOMAIN" ] && [ -n "$CUSTOM_DOMAIN_CERTIFICATE_ID" ]; }; then
-            echo "::error::CUSTOM_DOMAIN and CUSTOM_DOMAIN_CERTIFICATE_ID must both be set or both be empty."
+          if [ -z "$CUSTOM_DOMAIN" ] && [ -n "$CUSTOM_DOMAIN_CERTIFICATE_ID" ]; then
+            echo "::error::CUSTOM_DOMAIN_CERTIFICATE_ID cannot be set without CUSTOM_DOMAIN."
             exit 1
           fi
       - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
@@ -97,6 +115,26 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Resolve managed custom-domain certificate
+        run: |
+          if [ -z "$CUSTOM_DOMAIN" ] || [ -n "$CUSTOM_DOMAIN_CERTIFICATE_ID" ]; then
+            exit 0
+          fi
+          environment_name="cae-$APP_NAME"
+          certificate_ids=$(az resource list --resource-group "$RESOURCE_GROUP" \
+            --resource-type Microsoft.App/managedEnvironments/managedCertificates --output json |
+            jq -r --arg environment "$environment_name" --arg domain "$CUSTOM_DOMAIN" \
+              '[.[] | select((.id | contains("/managedEnvironments/" + $environment + "/managedCertificates/")) and
+                ((.properties.subjectName // "") | ascii_downcase == ($domain | ascii_downcase))) | .id] | unique | .[]')
+          if [ -z "$certificate_ids" ]; then
+            echo "::error::No managed certificate for $CUSTOM_DOMAIN was found in $environment_name. Provision a managed certificate in this Container Apps environment, or set CUSTOM_DOMAIN_CERTIFICATE_ID."
+            exit 1
+          fi
+          if [ "$(printf '%s\n' "$certificate_ids" | wc -l | tr -d ' ')" -ne 1 ]; then
+            echo "::error::Multiple managed certificates for $CUSTOM_DOMAIN were found in $environment_name."
+            exit 1
+          fi
+          echo "CUSTOM_DOMAIN_CERTIFICATE_ID=$certificate_ids" >> "$GITHUB_ENV"
 
       - name: Deploy foundation
         id: foundation

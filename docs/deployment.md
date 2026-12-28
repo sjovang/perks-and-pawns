@@ -91,10 +91,10 @@ Configure the [Deploy workflow](../.github/workflows/deploy-beta.yml) inputs und
 | `APP_DB_PASSWORD` | Secret | Both environments | Separate strong password for the restricted PostgreSQL role `game_app` used by the app and cleanup job. |
 | `APP_NAME` | Variable | Optional | Resource naming base. Defaults to `perks-and-pawns`; keep the configured value for an existing deployment. |
 | `ALERT_EMAIL` | Variable | Optional | Email address for budget and PostgreSQL storage alerts. Unset disables both. |
-| `CUSTOM_DOMAIN` | Variable | Optional, beta only | Public hostname without a scheme or path (e.g. `beta.example.com`). Set with `CUSTOM_DOMAIN_CERTIFICATE_ID`. |
-| `CUSTOM_DOMAIN_CERTIFICATE_ID` | Variable | Optional, beta only | Full Azure resource ID of the certificate covering `CUSTOM_DOMAIN`, in beta's Container Apps environment. |
-| `PRODUCTION_CUSTOM_DOMAIN` | Variable | Optional, production only | Public hostname without a scheme or path (e.g. `play.example.com`). Set with `PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID`. |
-| `PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID` | Variable | Optional, production only | Full Azure resource ID of the certificate covering `PRODUCTION_CUSTOM_DOMAIN`, in production's Container Apps environment. |
+| `CUSTOM_DOMAIN` | Variable | Optional, beta only | Public hostname without a scheme or path (e.g. `beta.example.com`). The workflow finds a matching managed certificate in beta's Container Apps environment when no certificate ID is set. |
+| `CUSTOM_DOMAIN_CERTIFICATE_ID` | Variable | Optional, beta only | Full Azure resource ID of a certificate covering `CUSTOM_DOMAIN`, in beta's Container Apps environment. Omit to use a matching managed certificate already in the environment. |
+| `PRODUCTION_CUSTOM_DOMAIN` | Variable | Optional, production only | Public hostname without a scheme or path (e.g. `play.example.com`). The workflow finds a matching managed certificate in production's Container Apps environment when no certificate ID is set. |
+| `PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID` | Variable | Optional, production only | Full Azure resource ID of a certificate covering `PRODUCTION_CUSTOM_DOMAIN`, in production's Container Apps environment. Omit to use a matching managed certificate already in the environment. |
 | `DISCORD_CLIENT_ID` | Variable | Optional | Application ID from the Discord Developer Portal. Set with `DISCORD_CLIENT_SECRET` to enable sign-in. |
 | `DISCORD_CLIENT_SECRET` | Secret | Optional | Client secret from the same Discord application. Leave both Discord inputs unset to disable sign-in. |
 | `FEEDBACK_ADMIN_PASSWORD` | Secret | Optional | Strong, unique password for the `feedback` user at `/feedback`. Unset disables review. |
@@ -102,10 +102,10 @@ Configure the [Deploy workflow](../.github/workflows/deploy-beta.yml) inputs und
 ### Custom domain
 
 1. Deploy once without a custom domain.
-2. [Configure DNS and a matching certificate](https://learn.microsoft.com/azure/container-apps/custom-domains-certificates) in the same Container Apps environment. Provision and renew the certificate separately from the stack.
-3. Set the environment's domain/certificate pair and redeploy. Alternatively rerun bootstrap with `--custom-domain <hostname> --custom-domain-certificate-id <certificate-resource-id>` and the same `--client-id`; it will not overwrite conflicting values.
+2. [Configure DNS and a certificate](https://learn.microsoft.com/azure/container-apps/custom-domains-certificates) in the same Container Apps environment. You can use a free managed certificate or upload your own; provision and renew certificates separately from the stack.
+3. Set the environment's custom domain and redeploy. The workflow finds a matching managed certificate by hostname, or you can set the optional certificate ID for a bring-your-own certificate. Bootstrap supports `--custom-domain <hostname>` without a certificate ID; pass `--custom-domain-certificate-id <certificate-resource-id>` only when you want to specify one explicitly.
 
-The template manages bindings, uses SNI, and smoke-checks the custom HTTPS hostname. To remove a domain, clear both variables and redeploy. An empty domain also removes bindings created outside the template.
+The template manages bindings, uses SNI, and smoke-checks the custom HTTPS hostname. To remove a domain, clear the domain variable and any certificate ID variable, then redeploy. An empty domain also removes bindings created outside the template.
 
 ### Discord sign-in
 

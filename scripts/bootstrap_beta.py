@@ -44,8 +44,8 @@ class Inputs(BaseModel):
             raise ValueError("specify either --reviewer or --allow-unreviewed")
         if self.resource_group.endswith("."):
             raise ValueError("resource group name must not end with a period")
-        if bool(self.custom_domain) != bool(self.custom_domain_certificate_id):
-            raise ValueError("--custom-domain and --custom-domain-certificate-id must be supplied together")
+        if self.custom_domain_certificate_id and not self.custom_domain:
+            raise ValueError("--custom-domain-certificate-id requires --custom-domain")
         return self
 
 
@@ -244,7 +244,8 @@ def ensure_github_values(config, app_id, tenant):
     if config.custom_domain:
         prefix = "PRODUCTION_" if config.environment == "production" else ""
         expected[f"{prefix}CUSTOM_DOMAIN"] = config.custom_domain
-        expected[f"{prefix}CUSTOM_DOMAIN_CERTIFICATE_ID"] = config.custom_domain_certificate_id
+        if config.custom_domain_certificate_id:
+            expected[f"{prefix}CUSTOM_DOMAIN_CERTIFICATE_ID"] = config.custom_domain_certificate_id
     for name, value in expected.items():
         if name in variables and variables[name] != value:
             raise BootstrapError(f"Environment variable {name} already has a different value. Review it before retrying.")
@@ -350,8 +351,8 @@ def main():
     parser.add_argument("--repo", help="GitHub owner/repository (default: origin Git remote)")
     parser.add_argument("--resource-group", help="Resource group name (default: rg-perks-and-pawns-<environment>-neu)")
     parser.add_argument("--app-registration-name", help="Entra app name (default: perks-and-pawns-<environment>-github)")
-    parser.add_argument("--custom-domain", help="Optional custom hostname, paired with --custom-domain-certificate-id")
-    parser.add_argument("--custom-domain-certificate-id", help="Container Apps environment certificate resource ID")
+    parser.add_argument("--custom-domain", help="Optional custom hostname; uses an existing managed certificate when its ID is omitted")
+    parser.add_argument("--custom-domain-certificate-id", help="Optional Container Apps environment certificate ID, for example a bring-your-own certificate")
     parser.add_argument("--client-id", help="Reuse a verified existing Entra application")
     parser.add_argument("--reviewer", help="GitHub username to require as deployment reviewer")
     parser.add_argument("--allow-unreviewed", action="store_true", help="Explicitly allow an environment without a reviewer")
