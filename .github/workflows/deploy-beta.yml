@@ -80,6 +80,7 @@ jobs:
       DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
       STACK_NAME: perks-and-pawns-${{ inputs.environment }}-neu
       LOCATION: northeurope
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       - name: Validate deployment configuration
@@ -100,8 +101,13 @@ jobs:
       - name: Resolve managed custom-domain certificate
         run: bash scripts/resolve-managed-certificate.sh
 
+      - name: Discover existing registry
+        id: registry
+        run: bash scripts/deploy-registry.sh
+
       - name: Deploy foundation
         id: foundation
+        if: steps.registry.outputs.bootstrap == 'true'
         env:
           POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
           APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
@@ -123,14 +129,14 @@ jobs:
           echo "login_server=$login_server" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - run: az acr login --name "${{ steps.foundation.outputs.registry }}"
+      - run: az acr login --name "${{ steps.registry.outputs.registry || steps.foundation.outputs.registry }}"
       - name: Build and push image
         id: image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: true
-          tags: ${{ steps.foundation.outputs.login_server }}/${{ env.APP_NAME }}:${{ github.sha }}
+          tags: ${{ steps.registry.outputs.login_server || steps.foundation.outputs.login_server }}/${{ env.APP_NAME }}:${{ github.sha }}
 
       - name: Deploy workloads with the current app image
         id: workloads
@@ -139,7 +145,7 @@ jobs:
           APP_DB_PASSWORD: ${{ secrets.APP_DB_PASSWORD }}
           FEEDBACK_ADMIN_PASSWORD: ${{ secrets.FEEDBACK_ADMIN_PASSWORD }}
           DISCORD_CLIENT_SECRET: ${{ secrets.DISCORD_CLIENT_SECRET }}
-          IMAGE: ${{ steps.foundation.outputs.login_server }}/${{ env.APP_NAME }}@${{ steps.image.outputs.digest }}
+          IMAGE: ${{ steps.registry.outputs.login_server || steps.foundation.outputs.login_server }}/${{ env.APP_NAME }}@${{ steps.image.outputs.digest }}
         run: |
           current=$(az containerapp show -g "$RESOURCE_GROUP" -n "ca-$APP_NAME" --query 'properties.template.containers[0].image' -o tsv 2>/dev/null || true)
           first=$([ -z "$current" ] && echo true || echo false)

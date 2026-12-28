@@ -121,8 +121,10 @@ Run [**Deploy**](../.github/workflows/deploy-beta.yml) from Actions on `main`, t
 
 ```mermaid
 flowchart TD
-    A[Preview foundation what-if] --> B[Deploy foundation]
-    B --> C[Build and push image by digest]
+    A[Preview foundation what-if] --> B{Managed registry exists?}
+    B -->|No| L[Deploy foundation]
+    B -->|Yes| C[Build and push image by digest]
+    L --> C
     C --> D[Update jobs and run migrations]
     D --> E{First release?}
     E -->|Yes| F[Create app]
@@ -137,7 +139,8 @@ flowchart TD
 | Phase | Notes |
 | --- | --- |
 | Preview | No changes. Uses placeholder secrets; excludes stack detachments, image, and workload phases. |
-| Foundation | Network, database, registry, Key Vault, and Container Apps environment. `detachAll` and no deny assignments: existing app/jobs are temporarily unmanaged, not deleted. Workload deployment reattaches them. If interrupted, inspect the stack and rerun the release. |
+| Registry and foundation | Reuse the registry managed by the selected environment's stack. If the group or registry is absent, deploy the foundation first. An ambiguous, unmanaged, or unreadable registry fails the release rather than guessing. During bootstrap, `detachAll` and no deny assignments mean existing app/jobs may be temporarily unmanaged, not deleted. |
+| Stack reconciliation | Every release updates the complete stack, including network, database, registry, Key Vault, Container Apps configuration, and supplied secrets. The current app image remains in place until migrations and promotion. `detachAll` and no deny assignments apply; if interrupted, inspect the stack and rerun the release. |
 | Migration | Jobs use the new image; the current web revision keeps serving. `migrate` runs inside the virtual network as database administrator and creates or updates `game_app`. Migrations must be backward compatible; rollback does not reverse them. |
 | Promotion | Smoke-check `/readyz` and `/` against the new revision before shifting traffic. First release creates the app after migration and has no previous revision. |
 
