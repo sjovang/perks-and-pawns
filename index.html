@@ -219,9 +219,23 @@
           </div>
           <a class="power-confirm room-link" id="result-return" href="/" hidden>Back to lobby</a>
         </div>
-        <p id="next-perk" class="perk-timing" hidden></p>
         <p class="rule-notice" id="pool-notice" role="status"></p>
         <p class="rule-notice" id="tracking-notice" role="status"></p>
+        <section id="reconnect" class="reconnect" aria-label="Reconnect your opponent" hidden>
+          <label for="reconnect-link">Resend the game link</label>
+          <p>Ask your opponent to reopen it in the browser they joined from.</p>
+          <div class="invite-controls">
+            <input id="reconnect-link" type="url" readonly>
+            <button type="button" class="text-button" id="copy-reconnect">Copy link</button>
+          </div>
+          <p id="reconnect-feedback" class="invite-feedback" role="status"></p>
+        </section>
+        <div class="initiative" id="initiative" hidden>
+          <div class="initiative-rail" id="initiative-meter" role="meter" tabindex="0" aria-label="Initiative estimate" aria-describedby="initiative-tip" aria-valuemin="-5" aria-valuemax="5">
+            <span class="initiative-marker" aria-hidden="true"></span>
+          </div>
+          <span id="initiative-tip" class="match-tip" role="tooltip">Left favors White, right favors Black, and the center is even. The estimate weighs material and central positioning without looking ahead at moves.</span>
+        </div>
         <div class="players" role="group" aria-label="Players">
           <div class="player" role="group" aria-labelledby="white-seat">
             <div class="player-avatar" id="white-avatar" aria-hidden="true"></div>
@@ -229,6 +243,13 @@
               <strong id="white-seat">White</strong>
               <p class="player-status" id="white-status"><span class="player-rating" id="white-rating"></span> <span class="player-indicator" id="white-indicator"></span></p>
             </div>
+            <span id="next-perk" class="perk-timing" role="group" tabindex="0" aria-label="Perk countdown" aria-describedby="perk-tip" hidden>
+              <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
+                <path fill="currentColor" d="M5 1h6v2H5zM3 3h2v2H3zM11 3h2v2h-2zM1 5h2v6H1zM13 5h2v6h-2zM3 11h2v2H3zM11 11h2v2h-2zM5 13h6v2H5zM7 4h2v3h3v2H7z"/>
+              </svg>
+              <span id="perk-count" class="perk-count" aria-hidden="true"></span>
+              <span id="perk-tip" class="match-tip" role="tooltip"></span>
+            </span>
           </div>
           <div class="player player-black" role="group" aria-labelledby="black-seat">
             <div class="player-avatar" id="black-avatar" aria-hidden="true"></div>
@@ -239,15 +260,6 @@
           </div>
         </div>
 
-        <section id="reconnect" class="reconnect" aria-label="Reconnect your opponent" hidden>
-          <label for="reconnect-link">Resend the game link</label>
-          <p>Ask your opponent to reopen it in the browser they joined from.</p>
-          <div class="invite-controls">
-            <input id="reconnect-link" type="url" readonly>
-            <button type="button" class="text-button" id="copy-reconnect">Copy link</button>
-          </div>
-          <p id="reconnect-feedback" class="invite-feedback" role="status"></p>
-        </section>
         <div id="power-resume" class="power-resume" hidden>
           <p id="power-resume-note">Finish your choice before play can continue.</p>
           <button type="button" class="power-confirm" id="power-resume-button" aria-describedby="power-resume-note">Resume power choice</button>
@@ -306,7 +318,7 @@
                   <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M2 4h12v2H2zm0 6h12v2H2z"/></svg>
                   Offer draw
                 </button>
-                <span role="tooltip" id="offer-tip"></span>
+                <span id="offer-tip" class="match-tip" role="tooltip"></span>
               </span>
               <button type="button" class="text-button" id="concede">
                 <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><path fill="currentColor" d="M2 1h7v2h5v7H8V8H4v7H2zm2 2v3h6v2h2V5H7V3z"/></svg>
