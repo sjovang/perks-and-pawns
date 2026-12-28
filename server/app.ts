@@ -120,11 +120,15 @@ function clientKey(req: IncomingMessage, trustProxy: boolean): string {
 export type AppOptions = {
   staticRoot?: string; trustProxy?: boolean; limiter?: RateLimiter; feedbackLimiter?: RateLimiter; feedbackAuthLimiter?: RateLimiter; feedbackPassword?: string;
   authLimiter?: RateLimiter; isShuttingDown?: () => boolean; accounts?: AccountStore; auth?: AuthConfig;
+  /** Local development only: opens /feedback and /statistics without a password to requests from this machine. */
+  openAdminToLoopback?: boolean;
   /** Origin players use to reach the server; makes the Open Graph URLs in index.html absolute. */
   publicOrigin?: string;
 };
 
 export const publicOriginToken = '__PUBLIC_ORIGIN__';
+
+const isLoopback = (address: string | undefined) => address === '::1' || address === '::ffff:127.0.0.1' || /^127\./.test(address ?? '');
 
 export function createHandler(store: GameStore, options: AppOptions = {}) {
   const root = resolve(options.staticRoot ?? 'dist');
@@ -284,12 +288,13 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
     }
     const isStatistics = url.pathname === '/statistics';
     if (isStatistics || url.pathname === '/feedback' || url.pathname.startsWith('/feedback/')) {
-      if (!feedbackPassword) return json(res, 503, { error: isStatistics ? 'Statistics access is not configured.' : 'Feedback review is not configured.' });
+      const localAdmin = options.openAdminToLoopback === true && isLoopback(req.socket.remoteAddress);
+      if (!feedbackPassword && !localAdmin) return json(res, 503, { error: isStatistics ? 'Statistics access is not configured.' : 'Feedback review is not configured.' });
       const auth = /^Basic ([A-Za-z0-9+/]+={0,2})$/i.exec(req.headers.authorization || '');
       const credentials = auth ? Buffer.from(auth[1], 'base64').toString('utf8') : '';
       const supplied = Buffer.from(credentials);
       const expected = Buffer.from(`feedback:${feedbackPassword}`);
-      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+      if (!localAdmin && (supplied.length !== expected.length || !timingSafeEqual(supplied, expected))) {
         if (req.headers.authorization && !feedbackAuthLimiter.allow(clientKey(req, trustProxy))) return json(res, 429, { error: 'Too many attempts. Try again later.' });
         res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Feedback", charset="UTF-8"', 'Cache-Control': 'no-store', ...securityHeaders });
         return res.end('Authentication required.');
