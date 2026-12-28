@@ -29,6 +29,8 @@ Return to the lobby to start a game with a new setup and draft.
 
 ## Board controls
 
+In games without fog, the initiative meter above the players estimates who is ahead from visible material and how close pawns, knights, and bishops are to the center. The marker moves left when White is ahead, right when Black is ahead, and sits in the middle when even. The meter counts pieces as they appear to both players, so a Decoy looks like a pawn to the meter too. The estimate runs in your browser and doesn't look ahead at moves. It stays hidden with fog on and after the game ends.
+
 | Input | Action |
 | --- | --- |
 | Mouse or touch | Select a movable piece and a highlighted destination, or drag and drop. Change selection before committing; invalid or canceled attempts don't end the turn. |
@@ -36,7 +38,7 @@ Return to the lobby to start a game with a new setup and draft.
 | Narrow screens | Use the expanded board's precision view for larger squares. File and rank labels follow the board orientation on all four sides. |
 | Audio and motion | Audio starts after the first interaction. Capture effects scale with piece value (1/3/3/5/9); reduced motion uses a brief highlight instead. |
 | Reactions | Select a pixel-art reaction below the board to splash it briefly over both players’ boards. Either player can react on any turn, once every three seconds. |
-| Reconnect | Copy the game link from the player area and reopen it in the original browser. Returning to the lobby preserves your seat; clearing browser data loses access to it. |
+| Reconnect | Copy the game link from the reconnect panel above the player cards and reopen it in the original browser. Returning to the lobby preserves your seat; clearing browser data loses access to it. |
 
 | Special move | Rule |
 | --- | --- |
@@ -68,7 +70,7 @@ The log shows numbered moves newest first, with White and Black side by side. Po
 
 ## Power-ups
 
-1. Check the status above the board for your next offer. When due, choose one of two playable cards before making your regular move. Dismiss the chooser to inspect the board or help, then resume from the game view.
+1. The clock in your player card counts down your moves until the next perk. Hover, focus, or tap the clock for details. When due, choose one of two playable cards before making your regular move. Dismiss the chooser to inspect the board or help, then resume from the game view.
 2. Select a highlighted target if required. Scout and Night Watch preview their area; Radar previews one of four labeled quadrants for confirmation. Use **Back to cards** to change your choice before activating.
 3. Activate and make your regular move. A perk must leave a legal move; your king must be safe on landing and after effects expire. Persistent effects are labeled for the affected piece's owner.
 

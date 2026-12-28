@@ -15,6 +15,7 @@ import { renderPowerCard } from './power-card';
 import { renderShowcase } from './showcase';
 import { initAccount } from './account';
 import { initProfile, seatKey } from './profile';
+import { estimateInitiative } from './initiative';
 
 type PlayerView = Omit<RoomView, 'opponentReaction'>;
 
@@ -52,6 +53,9 @@ const dialog = element<HTMLDialogElement>('#info-dialog');
 const drawDialog = element<HTMLDialogElement>('#draw-dialog');
 const promotionDialog = element<HTMLDialogElement>('#promotion-dialog');
 const offerControl = element<HTMLElement>('#offer-control');
+const perkCountdown = element<HTMLElement>('#next-perk');
+const perkCount = element<HTMLElement>('#perk-count');
+const perkTip = element<HTMLElement>('#perk-tip');
 const concedeDialog = element<HTMLDialogElement>('#concede-dialog');
 const reconnectLink = element<HTMLInputElement>('#reconnect-link');
 const offerDrawButton = element<HTMLButtonElement>('#offer-draw');
@@ -69,6 +73,8 @@ const pregameDraft = element<HTMLElement>('#pregame-draft');
 const setupPanel = element<HTMLFormElement>('#game-setup');
 const lobby = element<HTMLElement>('#lobby');
 const game = element<HTMLElement>('.game');
+const initiative = element<HTMLElement>('#initiative');
+const initiativeMeter = element<HTMLElement>('#initiative-meter');
 const statusHeading = element<HTMLHeadingElement>('#game-status');
 const connectionStatus = element<HTMLElement>('#connection-status');
 const notices = element<HTMLElement>('#room-notices');
@@ -404,6 +410,16 @@ function setText(element: HTMLElement, text: string) {
   if (element.textContent !== text) element.textContent = text;
 }
 
+function renderInitiative(view: PlayerView) {
+  const score = view.phase === 'over' ? null : estimateInitiative(view);
+  initiative.hidden = score === null;
+  if (score === null) return;
+
+  initiativeMeter.style.setProperty('--initiative-position', `${(score + 5) * 10}%`);
+  initiativeMeter.setAttribute('aria-valuenow', String(score));
+  initiativeMeter.setAttribute('aria-valuetext', score < 0 ? 'White ahead' : score > 0 ? 'Black ahead' : 'Even');
+}
+
 function roomStatus(view: PlayerView): [heading: string, detail: string] {
   const ownTurn = view.side === view.turn;
   const opponent = sideName(view.side === 'white' ? 'black' : 'white');
@@ -431,11 +447,11 @@ function renderRoomStatus(view: PlayerView) {
   setText(statusHeading, heading);
   setText(element('#status-detail'), detail);
   element<HTMLAnchorElement>('#result-return').hidden = view.phase !== 'over';
-  const perk = element<HTMLElement>('#next-perk');
   const moves = view.movesUntilPerk;
-  perk.hidden = moves === null;
-  setText(perk, moves === null ? '' : moves > 0 ? `Your next perk · ${moves} ${moves === 1 ? 'move' : 'moves'} left`
-    : view.phase === 'choice' && view.side === view.turn ? 'Your perk is ready' : 'Your perk is due next turn');
+  perkCountdown.hidden = moves === null;
+  setText(perkCount, moves === null ? '' : String(moves));
+  setText(perkTip, moves === null ? '' : moves > 0 ? `Your next perk: ${moves} ${moves === 1 ? 'move' : 'moves'} left.`
+    : view.phase === 'choice' && view.side === view.turn ? 'Your perk is ready.' : 'Your perk is due next turn.');
   const activeMatch = view.joined && view.phase !== 'over';
   matchToolbar.hidden = !activeMatch;
   if (!activeMatch) {
@@ -468,6 +484,7 @@ function renderRoomStatus(view: PlayerView) {
     const checked = active && own && view.checked;
     const offline = !own && view.joined && !view.online && view.phase !== 'over';
     const card = indicator.closest<HTMLElement>('.player')!;
+    if (own && perkCountdown.parentElement !== card) card.append(perkCountdown);
     card.classList.toggle('is-turn', active && !offline);
     card.classList.toggle('in-check', checked);
     indicator.classList.toggle('in-check', checked);
@@ -478,6 +495,7 @@ function renderRoomStatus(view: PlayerView) {
   }
 
   game.dataset.joined = String(view.joined);
+  titleTruncatedNames();
 }
 
 /** Shows a signed-in player's username, or the side name for a guest. Usernames are only ever set as text. */
@@ -492,7 +510,6 @@ function renderSeat(side: Side, player: SeatPlayer | undefined, own: boolean) {
   if (username) parts.unshift(Object.assign(document.createElement('span'), { className: 'sr-only', textContent: `${sideName(side)}: ` }));
   if (own) parts.push(Object.assign(document.createElement('span'), { className: 'sr-only', textContent: ', you' }));
   seat.replaceChildren(...parts);
-  titleTruncatedNames();
 }
 
 /** Clipped usernames show their full value on hover. */
@@ -1430,6 +1447,7 @@ async function refresh(force = false) {
       else if ((!wasPregame || previousPowerStage && !powerStage) && document.activeElement === document.body) pregameTitle.focus();
       return;
     }
+    renderInitiative(next);
     render();
     const landing = pendingLanding;
     pendingLanding = null;
@@ -1570,16 +1588,25 @@ for (const emoji of Object.keys(REACTIONS)) {
   reactionButtons.append(button);
 }
 offerDrawButton.addEventListener('click', () => void sendAction({ type: 'offer-draw' }));
-offerControl.addEventListener('pointerdown', () => {
-  if (!offerDrawButton.disabled) return;
-  offerControl.classList.remove('dismissed');
-  offerControl.focus();
+const matchTipAnchors = [offerControl, perkCountdown, initiativeMeter];
+for (const anchor of matchTipAnchors) {
+  anchor.addEventListener('pointerdown', () => {
+    if (anchor.tabIndex !== 0) return;
+    anchor.classList.remove('dismissed');
+    anchor.focus();
+  });
+  anchor.addEventListener('pointerenter', () => anchor.classList.remove('dismissed'));
+  anchor.addEventListener('focus', () => anchor.classList.remove('dismissed'));
+}
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  for (const anchor of matchTipAnchors) {
+    if (anchor.matches(':hover, :focus') || (anchor === initiativeMeter && initiative.matches(':hover'))) {
+      anchor.classList.add('dismissed');
+    }
+  }
 });
-offerControl.addEventListener('pointerenter', () => offerControl.classList.remove('dismissed'));
-offerControl.addEventListener('focus', () => offerControl.classList.remove('dismissed'));
-offerControl.addEventListener('keydown', event => {
-  if (event.key === 'Escape') offerControl.classList.add('dismissed');
-});
+initiative.addEventListener('pointerenter', () => initiativeMeter.classList.remove('dismissed'));
 drawDialog.addEventListener('cancel', event => event.preventDefault());
 for (const accept of [false, true]) {
   element(accept ? '#accept-draw' : '#decline-draw').addEventListener('click', () => {
