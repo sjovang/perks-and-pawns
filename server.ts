@@ -91,7 +91,7 @@ const vite = dev ? await (await import('vite')).createServer({
   plugins: [{ name: 'public-origin', transformIndexHtml: html => html.replaceAll(publicOriginToken, publicOrigin ?? '') }],
 }) : null;
 onRequest = (req, res) => {
-  if (vite && !req.url?.startsWith('/api/') && !/^\/feedback(?:\/|\?|$)/.test(req.url || '') && !['/healthz', '/readyz'].includes(req.url || '')) vite.middlewares(req, res, () => void handler(req, res));
+  if (vite && !req.url?.startsWith('/api/') && !/^\/(?:feedback(?:\/|\?|$)|statistics(?:\?|$))/.test(req.url || '') && !['/healthz', '/readyz'].includes(req.url || '')) vite.middlewares(req, res, () => void handler(req, res));
   else void handler(req, res);
 };
 console.log(`Perks & Pawns listening on http://localhost:${port}`);

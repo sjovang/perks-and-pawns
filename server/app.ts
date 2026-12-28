@@ -8,6 +8,8 @@ import { OidcClient, OidcError, type AuthConfig } from './oidc';
 import { isValidUsername, USERNAME_RULES } from '../src/username';
 import { isUsernameAllowed } from './username-policy';
 import { feedbackPage } from './feedback';
+import { statisticsPeriods } from './power-statistics';
+import { statisticsPage } from './statistics-page';
 import { isReactionEmoji } from '../src/reactions';
 import { isPieceType, isPromotion, type MoveInput, type Square } from '../src/game';
 import { isPowerId } from '../src/powerups';
@@ -280,8 +282,9 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
         return json(res, 503, { status: 'database unavailable' });
       }
     }
-    if (url.pathname === '/feedback' || url.pathname.startsWith('/feedback/')) {
-      if (!feedbackPassword) return json(res, 503, { error: 'Feedback review is not configured.' });
+    const isStatistics = url.pathname === '/statistics';
+    if (isStatistics || url.pathname === '/feedback' || url.pathname.startsWith('/feedback/')) {
+      if (!feedbackPassword) return json(res, 503, { error: isStatistics ? 'Statistics access is not configured.' : 'Feedback review is not configured.' });
       const auth = /^Basic ([A-Za-z0-9+/]+={0,2})$/i.exec(req.headers.authorization || '');
       const credentials = auth ? Buffer.from(auth[1], 'base64').toString('utf8') : '';
       const supplied = Buffer.from(credentials);
@@ -291,10 +294,18 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
         res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Feedback", charset="UTF-8"', 'Cache-Control': 'no-store', ...securityHeaders });
         return res.end('Authentication required.');
       }
-      if (url.pathname === '/feedback' && (req.method === 'GET' || req.method === 'HEAD')) {
-        const page = feedbackPage(await store.listFeedback());
+      if (isStatistics && req.method !== 'GET' && req.method !== 'HEAD') {
+        res.setHeader('Allow', 'GET, HEAD');
+        return json(res, 405, { error: 'Method not allowed.' });
+      }
+      if ((isStatistics || url.pathname === '/feedback') && (req.method === 'GET' || req.method === 'HEAD')) {
+        const period = statisticsPeriods.find(p => p.id === url.searchParams.get('period')) ?? statisticsPeriods[0];
+        const page = isStatistics
+          ? statisticsPage(await store.powerStatistics(period), period, url.searchParams.get('order'))
+          : feedbackPage(await store.listFeedback());
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+          ...(isStatistics ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
           'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
           ...securityHeaders,
         });

@@ -1,0 +1,188 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-28T13:54:33.296Z",
+  "title": "Perks & Pawns interface",
+  "extensions": {
+    "colorMeta": {
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Canvas",
+        "canonical": "#211d25",
+        "tonalRamp": [
+          "#100e12",
+          "#211d25",
+          "#3d3743",
+          "#5d5564",
+          "#817789",
+          "#a69bae",
+          "#cac0d0",
+          "#f4eef6"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Panel",
+        "canonical": "#302830",
+        "tonalRamp": [
+          "#110d11",
+          "#302830",
+          "#4b404b",
+          "#695b69",
+          "#897a89",
+          "#ae9eae",
+          "#d1c3d1",
+          "#f5eef5"
+        ]
+      },
+      "surface-raised": {
+        "role": "neutral",
+        "displayName": "Raised panel",
+        "canonical": "#493640",
+        "tonalRamp": [
+          "#140e11",
+          "#2e2128",
+          "#493640",
+          "#6c535f",
+          "#8f727f",
+          "#b397a3",
+          "#d8c1cb",
+          "#f8eef3"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Primary ink",
+        "canonical": "#f5eadc",
+        "tonalRamp": [
+          "#15110d",
+          "#332a20",
+          "#504337",
+          "#706252",
+          "#938473",
+          "#b7a996",
+          "#d8ccbb",
+          "#f5eadc"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Secondary ink",
+        "canonical": "#d3c0b9",
+        "tonalRamp": [
+          "#15100f",
+          "#332725",
+          "#50403b",
+          "#705b54",
+          "#917970",
+          "#b29b92",
+          "#d3c0b9",
+          "#f7efec"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Warm accent",
+        "canonical": "#eab48e",
+        "tonalRamp": [
+          "#17110e",
+          "#382417",
+          "#5a3825",
+          "#82543a",
+          "#ad7553",
+          "#d6966d",
+          "#eab48e",
+          "#f8eee6"
+        ]
+      },
+      "focus-ring": {
+        "role": "primary",
+        "displayName": "Keyboard focus",
+        "canonical": "#f1bd8f",
+        "tonalRamp": [
+          "#17110c",
+          "#392619",
+          "#5b3d27",
+          "#845835",
+          "#b47b50",
+          "#d99d6e",
+          "#f1bd8f",
+          "#faf0e6"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "interface": {
+        "displayName": "Oxanium",
+        "purpose": "Game interface, headings, and controls."
+      },
+      "notation": {
+        "displayName": "DM Mono",
+        "purpose": "Coordinates, move notation, and rating values."
+      }
+    },
+    "shadows": [
+      {
+        "name": "showcase-frame",
+        "value": "0 18px 40px -12px #0d0a10cc",
+        "purpose": "Separates the lobby's board frame from the canvas."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "profile-table-wrap",
+        "value": "520px"
+      },
+      {
+        "name": "statistics-table-scroll",
+        "value": "600px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary action",
+      "kind": "button",
+      "refersTo": "power-confirm",
+      "description": "Peach-filled confirmation control for game actions.",
+      "html": "<button class=\"ds-confirm\" type=\"button\">Confirm ban</button>",
+      "css": ".ds-confirm{font:inherit;font-weight:700;min-height:44px;padding:0 18px;border:1px solid #eab48e;background:#eab48e;color:#302830;cursor:pointer}.ds-confirm:hover,.ds-confirm:active{background:#ffcfad}.ds-confirm:focus-visible{outline:3px solid #f1bd8f;outline-offset:3px}.ds-confirm:disabled{border-color:#a8847a;background:#493640;color:#ffddbc;cursor:not-allowed}"
+    },
+    {
+      "name": "Secondary action",
+      "kind": "button",
+      "description": "Quiet text action; the surface only fills on interaction.",
+      "html": "<button class=\"ds-secondary\" type=\"button\">Copy invite</button>",
+      "css": ".ds-secondary{min-height:44px;padding:0 12px;border:0;background:transparent;color:#e3cfc3;font:inherit;font-size:14px;font-weight:600;cursor:pointer}.ds-secondary:hover,.ds-secondary:active{color:#fff3da;background:#49363e}.ds-secondary:focus-visible{outline:3px solid #f1bd8f;outline-offset:3px}"
+    },
+    {
+      "name": "Dialog close",
+      "kind": "button",
+      "description": "Square, labeled close button with decorative line art.",
+      "html": "<button class=\"ds-close\" type=\"button\" aria-label=\"Close\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 20 20\" aria-hidden=\"true\"><path d=\"m5 5 10 10M15 5 5 15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"/></svg></button>",
+      "css": ".ds-close{display:grid;place-items:center;padding:0;width:44px;height:44px;background:transparent;border:1px solid #b3948e;color:#f5eadc;cursor:pointer}.ds-close:focus-visible{outline:3px solid #f1bd8f;outline-offset:3px}"
+    },
+    {
+      "name": "Power-up card",
+      "kind": "card",
+      "refersTo": "power-card",
+      "description": "Raised perk option with a name, description, and explicit selection state.",
+      "html": "<button class=\"ds-card\" type=\"button\" aria-pressed=\"true\"><strong>Scout</strong><span>Reveal a 3×3 area of your choice for this move.</span></button>",
+      "css": ".ds-card{display:flex;flex-direction:column;gap:8px;padding:12px;text-align:left;font:inherit;background:#493640;border:1px solid #8e6e72;color:#f1e1d7;cursor:pointer}.ds-card strong{color:#ffddbc;font-size:17px}.ds-card span{font-size:14px;line-height:1.45}.ds-card[aria-pressed=true]{background:#634950;border-color:#ffddbc;box-shadow:inset 0 0 0 1px #ffddbc}.ds-card:disabled{background:#302830;border-color:#8e6e72;cursor:not-allowed}.ds-card:focus-visible{outline:3px solid #f1bd8f;outline-offset:3px}"
+    },
+    {
+      "name": "Statistics period",
+      "kind": "nav",
+      "description": "Comparison-period link with an explicit current page state.",
+      "html": "<a class=\"ds-period\" href=\"#all\" aria-current=\"page\">All time</a>",
+      "css": ".ds-period{display:inline-flex;align-items:center;min-height:44px;padding:6px 12px;border:1px solid #a87d7b;color:#f3c39f;text-decoration:none}.ds-period:hover,.ds-period:active{background:#493640}.ds-period[aria-current]{background:#eab48e;color:#211d25;border-color:#eab48e;font-weight:700}.ds-period:focus-visible{outline:3px solid #f1bd8f;outline-offset:3px}"
+    }
+  ],
+  "narrative": {
+    "overview": "The dark, warm palette and pixel-art pieces belong to the same game world. Keep the board, turn, fog, and perk states visually distinct without changing the palette from screen to screen. Oxanium is the interface face; DM Mono is used for coordinates, notation, and ratings."
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "defd4afd6afab920c1e90a1aac170e4f2c84b426d429ba971a5b9b2aed6c012d"
+  }
+}

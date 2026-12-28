@@ -50,6 +50,7 @@ describe('feedback review', () => {
     try {
       const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
       expect((await fetch(`${base}/feedback`)).status).toBe(503);
+      expect((await fetch(`${base}/statistics`)).status).toBe(503);
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
       await pool.end();

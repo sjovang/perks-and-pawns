@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { latestSchemaVersion } from './db';
 import { rateGame, type RatingRecord } from './rating';
+import { readPowerStatistics, type StatisticsPeriod } from './power-statistics';
 import { Match, recoverMovePieces, type MatchAction, type MatchEvent, type MatchResult, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
 import { INITIAL_BOARD_SIZE, PromotionRequired, type PieceType, type Promotion, type Side } from '../src/game';
 import { squareName, type PowerId } from '../src/powerups';
@@ -124,6 +125,10 @@ export class GameStore {
 
   async submitFeedback(message: string): Promise<void> {
     await this.pool.query('INSERT INTO feedback (id, message) VALUES ($1, $2)', [randomUUID(), message]);
+  }
+
+  powerStatistics(period: StatisticsPeriod) {
+    return readPowerStatistics(this.pool, period);
   }
 
   async listFeedback(): Promise<{ id: string; message: string; created_at: Date }[]> {

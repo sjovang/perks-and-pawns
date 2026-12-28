@@ -16,7 +16,7 @@ export type MatchEvent =
   | { type: 'ban'; side: Side; power: PowerId }
   | { type: 'offer'; side: Side; powers: PowerId[] }
   | { type: 'pool-reset'; sequence: number }
-  | { type: 'power'; side: Side; power: PowerId; target?: string; message: string }
+  | { type: 'power'; side: Side; power: PowerId; offered?: PowerId[]; target?: string; message: string }
   | { type: 'draw-offer'; side: Side }
   | { type: 'draw-response'; side: Side; accept: boolean }
   | MoveEvent
@@ -215,9 +215,9 @@ export class Match {
         const [row, col] = this.captureGlimpse;
         this.captureGlimpse = [row + 1, col + 1];
       }
+      this.events.push({ type: 'power', side, power: action.id, offered: this.offered, ...(action.target === undefined ? {} : { target: String(action.target) }), message: result.message });
       this.offered = [];
       this.phase = 'playing';
-      this.events.push({ type: 'power', side, power: action.id, ...(action.target === undefined ? {} : { target: String(action.target) }), message: result.message });
       return;
     }
     if (action.type === 'move' && this.phase === 'playing') {
