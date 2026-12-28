@@ -263,6 +263,15 @@
         </section>
 
         <div class="board-wrap">
+          <section class="rematch" id="rematch" aria-label="Rematch" hidden>
+            <div class="rematch-copy">
+              <p id="rematch-status" role="status" tabindex="-1"></p>
+              <p id="rematch-error" class="invite-feedback" role="status"></p>
+            </div>
+            <button type="button" class="power-confirm" id="offer-rematch">Rematch</button>
+            <button type="button" class="text-button" id="decline-rematch" hidden>Decline</button>
+            <button type="button" class="power-confirm" id="accept-rematch" hidden>Accept rematch</button>
+          </section>
           <div class="board-tools" id="board-tools" hidden>
             <button type="button" class="text-button board-precision" id="board-precision" aria-controls="board-viewport" aria-pressed="false">Precision view</button>
             <p id="board-precision-hint" hidden>Scroll sideways or use arrow keys to see the rest.</p>
@@ -423,6 +432,7 @@
         <h3>Draws</h3>
         <p>After your third perk, you can offer a draw on your turn. Your opponent must accept or decline. The game draws automatically when the same position occurs three times, or after 50 moves per player without a pawn move or capture. Checkmate takes precedence.</p>
         <p>Capturing a Decoy, Super Sub and Field Promotion reset the move count. Stalemate and positions where neither side could ever mate are draws.</p>
+        <p>After the game, select Rematch above the board. If your opponent accepts, both of you open a new game with the same settings, swapped colors, and fresh perk bans.</p>
       </section>
       <section>
         <h3>Ratings</h3>

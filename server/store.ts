@@ -37,16 +37,19 @@ export type MoveLogEntry = {
 export type PowerLogEntry = { side: Side; power: PowerId; afterMove: number };
 /** After a rated game, `rating` is the rating that game produced. */
 export type SeatPlayer = { username: string; avatar: PieceType; rating: number };
+type Rematch = { status: 'offered' | 'declined'; by: Side } | { status: 'accepted'; id: string };
 export type PlayerView = MatchView & {
   host: boolean; joined: boolean; online: boolean; moves: MoveLogEntry[]; powerUses: PowerLogEntry[];
   opponentReaction: Reaction | null;
   players: Partial<Record<Side, SeatPlayer>>;
   /** Whether the game counts, or counted, for both players' ratings. */
   rated: boolean;
+  rematch: Rematch | { status: 'available' } | null;
 };
 export type ConfirmedMove = Pick<MoveEvent, 'from' | 'to' | 'castled'> & { boardSize: number };
 export type ActionResult = { ok: true; move?: ConfirmedMove };
-export type RoomAction = MatchAction | { type: 'react'; emoji: ReactionEmoji };
+type RematchAction = { type: 'offer-rematch' } | { type: 'respond-rematch'; accept: boolean };
+export type RoomAction = MatchAction | RematchAction | { type: 'react'; emoji: ReactionEmoji };
 /** Resolves the requester's signed-in account, or null when signed out. */
 export type AccountLookup = () => Promise<string | null>;
 /** An unfinished game on a signed-in player's profile. It stays listed until it finishes or expires after INACTIVITY. */
@@ -236,15 +239,68 @@ export class GameStore {
     return saved.rowCount;
   }
 
+  private async rematch(client: pg.PoolClient, id: string, game: {
+    snapshot: MatchSnapshot; host_side: Side; rematch: Rematch | null;
+  }, side: Side, action: RematchAction) {
+    if (game.snapshot.phase !== 'over') throw new HttpError(409, 'Finish this game before requesting a rematch.');
+    const { rematch } = game;
+    let next: Rematch;
+    if (action.type === 'offer-rematch') {
+      if (rematch) throw new HttpError(409, 'A rematch has already been requested.');
+      next = { status: 'offered', by: side };
+    } else {
+      if (rematch?.status !== 'offered' || rematch.by === side) throw new HttpError(409, 'There is no rematch request for you.');
+      if (action.accept) {
+        const nextId = newToken();
+        const host = game.host_side === 'white' ? 'black' : 'white';
+        const match = new Match();
+        const { interval, fogOfWar, variant } = game.snapshot;
+        const events = match.act(host, { type: 'setup', interval, fogOfWar, variant }, host);
+        const snapshot = match.toSnapshot();
+        await client.query(
+          `INSERT INTO games (id, snapshot, snapshot_version, status) VALUES ($1, $2, $3, 'active')`,
+          [nextId, JSON.stringify(snapshot), snapshot.version],
+        );
+        // Keep each browser's seat credential, but swap colors. Neither player gets the other's credential.
+        const copied = await client.query(
+          `INSERT INTO game_seats (game_id, side, token_hash, user_id)
+           SELECT $2, CASE side WHEN 'white' THEN 'black' ELSE 'white' END, token_hash, user_id
+           FROM game_seats WHERE game_id = $1`,
+          [id, nextId],
+        );
+        if (copied.rowCount !== 2) throw new HttpError(409, 'Your opponent’s seat has expired.');
+        await this.appendEvents(client, nextId, [
+          { type: 'created', side: host }, { type: 'joined', side: game.host_side }, ...events,
+        ]);
+        await this.syncPlayers(client, nextId);
+        next = { status: 'accepted', id: nextId };
+      } else {
+        next = { status: 'declined', by: rematch.by };
+      }
+    }
+    await client.query('UPDATE games SET rematch = $2 WHERE id = $1', [id, JSON.stringify(next)]);
+    await client.query('UPDATE game_seats SET last_seen_at = now() WHERE game_id = $1 AND side = $2', [id, side]);
+    return { ok: true } as const;
+  }
+
   /** Ordinary polls don't lock the game. A legacy upgrade must not overwrite a racing action. */
   async view(id: string, token: string, account?: AccountLookup): Promise<PlayerView> {
     const { rows } = await this.pool.query<{
       snapshot: MatchSnapshot; revision: number; expired: boolean; side: Side | null; seat_expired: boolean | null;
       host: boolean; joined: boolean; online: boolean; history: HistoryEvent[]; user_id: string | null;
       opponent_reaction: Reaction | null;
+      rematch: Rematch | null; rematch_available: boolean; rematch_accessible: boolean;
       players: (SeatPlayer & { side: Side; rated: boolean })[];
     }>(
-      `SELECT g.snapshot, g.revision,
+      `SELECT g.snapshot, g.revision, g.rematch,
+              g.status = 'finished' AND EXISTS (
+                SELECT 1 FROM game_seats o WHERE o.game_id = g.id AND o.side <> s.side AND o.last_seen_at >= now() - $3::interval
+              ) AS rematch_available,
+              EXISTS (
+                SELECT 1 FROM games r JOIN game_seats rs ON rs.game_id = r.id AND rs.token_hash = s.token_hash
+                WHERE r.id = g.rematch->>'id' AND rs.last_seen_at >= now() - $3::interval
+                  AND (r.status = 'finished' OR r.last_activity_at >= now() - $3::interval)
+              ) AS rematch_accessible,
               g.status <> 'finished' AND g.last_activity_at < now() - $3::interval AS expired,
               s.side, s.last_seen_at < now() - $3::interval AS seat_expired, s.user_id,
               s.side = creator.side AS host,
@@ -323,6 +379,9 @@ export class GameStore {
       opponentReaction: row.opponent_reaction,
       rated: row.snapshot.phase === 'over' ? row.players.some(player => player.rated)
         : !!white && !!black && white.username !== black.username,
+      rematch: row.rematch?.status === 'accepted' ? (row.rematch_accessible ? row.rematch : null)
+        : row.rematch?.status === 'declined' ? row.rematch
+        : row.rematch_available ? row.rematch ?? { status: 'available' } : null,
     };
   }
 
@@ -332,8 +391,8 @@ export class GameStore {
    */
   async act(id: string, token: string, action: RoomAction, userId?: string | null): Promise<ActionResult> {
     return this.transaction(async client => {
-      const game = await client.query<{ snapshot: MatchSnapshot; host_side: Side; expired: boolean }>(
-        `SELECT g.snapshot, e.side AS host_side,
+      const game = await client.query<{ snapshot: MatchSnapshot; host_side: Side; expired: boolean; rematch: Rematch | null }>(
+        `SELECT g.snapshot, g.rematch, e.side AS host_side,
                 g.status <> 'finished' AND g.last_activity_at < now() - $2::interval AS expired
          FROM games g JOIN game_events e ON e.game_id = g.id AND e.seq = 1 AND e.type = 'created'
          WHERE g.id = $1 FOR UPDATE OF g`,
@@ -347,6 +406,12 @@ export class GameStore {
       const hash = digest(token);
       const seat = seats.rows.find(item => item.token_hash.equals(hash));
       if (!seat || seat.seat_expired) throw invalidSeat();
+      if (action.type === 'offer-rematch' || action.type === 'respond-rematch') {
+        if (!seats.rows.some(item => item.side !== seat.side && !item.seat_expired)) {
+          throw new HttpError(409, 'Your opponent’s seat has expired.');
+        }
+        return this.rematch(client, id, game.rows[0], seat.side, action);
+      }
       if (action?.type !== 'setup' && seats.rows.length !== 2) throw new HttpError(409, 'Wait for your opponent to join.');
       const { snapshot: saved } = game.rows[0];
       if (action.type === 'react') {

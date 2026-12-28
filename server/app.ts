@@ -81,8 +81,9 @@ function parseAction(value: unknown): RoomAction {
   const action = value as Record<string, unknown> | null;
   if (!action || typeof action !== 'object' || typeof action.type !== 'string') throw new HttpError(400, 'Invalid action.');
   if (action.type === 'react' && isReactionEmoji(action.emoji)) return { type: 'react', emoji: action.emoji };
-  if (action.type === 'concede' || action.type === 'offer-draw') return { type: action.type };
+  if (action.type === 'concede' || action.type === 'offer-draw' || action.type === 'offer-rematch') return { type: action.type };
   if (action.type === 'respond-draw' && typeof action.accept === 'boolean') return { type: 'respond-draw', accept: action.accept };
+  if (action.type === 'respond-rematch' && typeof action.accept === 'boolean') return { type: 'respond-rematch', accept: action.accept };
   if (action.type === 'setup' && typeof action.interval === 'number' && (action.fogOfWar === undefined || typeof action.fogOfWar === 'boolean') &&
       (action.variant === undefined || action.variant === 'standard' || action.variant === 'chess960')) {
     return { type: 'setup', interval: action.interval, fogOfWar: action.fogOfWar, ...(action.variant === undefined ? {} : { variant: action.variant }) };

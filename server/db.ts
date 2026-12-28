@@ -178,6 +178,11 @@ export const migrations: { version: number; name: string; sql: string }[] = [
         CHECK (avatar IN ('king', 'queen', 'rook', 'bishop', 'knight', 'pawn'));
     `,
   },
+  {
+    version: 9,
+    name: 'rematches',
+    sql: `ALTER TABLE games ADD COLUMN rematch jsonb;`,
+  },
 ];
 
 export const latestSchemaVersion = Math.max(...migrations.map(migration => migration.version));
