@@ -149,7 +149,9 @@ describe('multiplayer match', () => {
     expect(game.view('black').offered).toEqual([]);
     expect(game.view('black').targets).toEqual({});
     expect(() => game.act('black', { type: 'power', id: 'recon' })).toThrow();
-    game.act('white', { type: 'power', id: 'recon' });
+    expect(game.act('white', { type: 'power', id: 'recon' })).toMatchObject([
+      { type: 'power', side: 'white', power: 'recon', offered: ['scout', 'recon'] },
+    ]);
     expect(game.phase).toBe('playing');
     expect(game.view('white').board[0][0]?.type).toBe('rook');
     expect(game.view('black').board[7][0]).toBeNull();

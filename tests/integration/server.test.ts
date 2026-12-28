@@ -7,6 +7,7 @@ import { AccountStore } from '../../server/accounts';
 import { createPool, ensureAppRole, migrate } from '../../server/db';
 import type { AuthConfig } from '../../server/oidc';
 import { GameStore } from '../../server/store';
+import { statisticsPeriods } from '../../server/power-statistics';
 import { powers } from '../../src/powerups';
 import { startFakeIdp, type FakeIdp } from '../fake-idp';
 
@@ -101,6 +102,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const authorization = `Basic ${Buffer.from('feedback:review-password').toString('base64')}`;
     const review = await fetch(`${app.url}/feedback`, { headers: { authorization } });
     expect(await review.text()).toContain('A helpful suggestion.');
+    expect((await fetch(`${app.url}/statistics`, { headers: { authorization } })).status).toBe(200);
     const feedback = await appPool.query<{ id: string }>('SELECT id FROM feedback WHERE message = $1', ['A helpful suggestion.']);
     const deleted = await fetch(`${app.url}/feedback/${feedback.rows[0].id}/discard`, {
       method: 'POST', headers: { authorization, origin: app.url }, redirect: 'manual',
@@ -138,6 +140,62 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await call(app.url, '/api/rooms', { method: 'POST' })).status).toBe(201);
     const rows = await db.query('SELECT message FROM feedback WHERE message = $1', ['Great game!']);
     expect(rows.rows).toEqual([{ message: 'Great game!' }]);
+  });
+
+  it('aggregates guest-game bans, resolved choices and outcomes by completion period', async () => {
+    const app = await startInstance({ feedbackPassword: 'review-password' });
+    const store = new GameStore(app.pool);
+    const headers = { authorization: `Basic ${Buffer.from('feedback:review-password').toString('base64')}` };
+    const path = `${app.url}/statistics`;
+    expect((await fetch(path)).status).toBe(401);
+    expect((await fetch(path, { headers: { authorization: 'Basic d3Jvbmc6d3Jvbmc=' } })).status).toBe(401);
+    expect((await fetch(path, { method: 'POST', headers })).status).toBe(405);
+
+    const ids = ['stats-recent', 'stats-previous', 'stats-active'];
+    try {
+      await db.query(`INSERT INTO games (id, snapshot, snapshot_version, status, result, finished_at) VALUES
+        ($1, '{"draft":["scout","smoke"]}', 1, 'finished', '{"winner":"white"}', now() - interval '5 days'),
+        ($2, '{"draft":["scout","smoke"]}', 1, 'finished', '{"winner":null}', now() - interval '40 days'),
+        ($3, '{"draft":["scout","smoke"]}', 1, 'active', NULL, NULL)`, ids);
+      await db.query(`INSERT INTO game_events (game_id, seq, type, side, payload) VALUES
+        ($1, 1, 'ban', 'white', '{"power":"smoke"}'),
+        ($1, 2, 'offer', 'white', '{"powers":["scout","recon"]}'),
+        ($1, 3, 'offer', 'black', '{"powers":["scout","expand"]}'),
+        ($1, 4, 'power', 'white', '{"power":"scout"}'),
+        ($1, 5, 'power', 'black', '{"power":"scout"}'),
+        ($1, 6, 'offer', 'white', '{"powers":["watch","scout"]}'),
+        ($1, 7, 'power', 'white', '{"power":"scout","offered":["recon","scout"]}'),
+        ($1, 8, 'offer', 'black', '{"powers":["scout","recon"]}'),
+        ($2, 1, 'power', 'black', '{"power":"scout"}'),
+        ($3, 1, 'ban', 'white', '{"power":"scout"}')`, ids);
+
+      const all = await store.powerStatistics(statisticsPeriods[0]);
+      expect(all).toMatchObject({ games: 2, offers: 4, choices: 3 });
+      expect(all.cards).toEqual(expect.arrayContaining([
+        { id: 'scout', drafted: 2, banned: 0, choices: 3, picked: 3, activations: 4, wins: 1, losses: 1, draws: 1 },
+        { id: 'smoke', drafted: 2, banned: 1, choices: 0, picked: 0, activations: 0, wins: 0, losses: 0, draws: 0 },
+      ]));
+      expect(all.pairs).toHaveLength(2);
+      expect(all.pairs).toEqual(expect.arrayContaining([
+        { first: 'recon', second: 'scout', firstPicks: 0, secondPicks: 2 },
+        { first: 'expand', second: 'scout', firstPicks: 0, secondPicks: 1 },
+      ]));
+      expect(await store.powerStatistics(statisticsPeriods[2])).toMatchObject({
+        games: 1, offers: 0, choices: 0, pairs: [],
+        cards: expect.arrayContaining([expect.objectContaining({ id: 'scout', activations: 1, draws: 1 })]),
+      });
+      const page = await fetch(`${path}?period=30&order=picks`, { headers });
+      expect(page.status).toBe(200);
+      expect(page.headers.get('cache-control')).toBe('no-store');
+      expect(page.headers.get('x-robots-tag')).toContain('noindex');
+      expect(await page.text()).toContain('<strong>1</strong> completed games');
+      const head = await fetch(path, { method: 'HEAD', headers });
+      expect(head.status).toBe(200);
+      expect(await head.text()).toBe('');
+    } finally {
+      await db.query('DELETE FROM games WHERE id = ANY($1::text[])', [ids]);
+      await stopInstance(app);
+    }
   });
 
   it('shares games between servers and survives server replacement', async () => {

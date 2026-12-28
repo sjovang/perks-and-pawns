@@ -1,10 +1,6 @@
-type Feedback = { id: string; message: string; created_at: Date };
+import { escapeHtml } from './html';
 
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, character => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[character]!);
-}
+type Feedback = { id: string; message: string; created_at: Date };
 
 export function feedbackPage(feedback: Feedback[]): string {
   const entries = feedback.map(entry => {

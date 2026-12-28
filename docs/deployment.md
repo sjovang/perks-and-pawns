@@ -97,7 +97,7 @@ Configure the [Deploy workflow](../.github/workflows/deploy-beta.yml) inputs und
 | `PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID` | Variable | Optional, production only | Full Azure resource ID of a certificate covering `PRODUCTION_CUSTOM_DOMAIN`, in production's Container Apps environment. Omit to use a matching managed certificate already in the environment. |
 | `DISCORD_CLIENT_ID` | Variable | Optional | Application ID from the Discord Developer Portal. Set with `DISCORD_CLIENT_SECRET` to enable sign-in. |
 | `DISCORD_CLIENT_SECRET` | Secret | Optional | Client secret from the same Discord application. Leave both Discord inputs unset to disable sign-in. |
-| `FEEDBACK_ADMIN_PASSWORD` | Secret | Optional | Strong, unique password for the `feedback` user at `/feedback`. Unset disables review. |
+| `FEEDBACK_ADMIN_PASSWORD` | Secret | Optional | Strong, unique password for the `feedback` user at `/feedback` and `/statistics`. Unset disables access to both views, except under `npm run dev`, where both open without a password to requests from the same machine. |
 
 ### Custom domain
 
@@ -153,6 +153,7 @@ flowchart TD
 | Rotate database passwords | Update the GitHub secrets and deploy. Bicep changes the administrator password; `migrate` resets the runtime password. Restart the app revision (`az containerapp revision restart`) to reload the Key Vault secret. |
 | Rotate Discord secret | Generate the new secret in the Discord portal, update the GitHub secret, deploy, and restart the app revision. |
 | Review feedback | Set or rotate the secret and deploy. Sign in at `/feedback` over HTTPS; submissions appear oldest first and discarding is permanent. |
+| Review power-up balance | Open `/statistics` directly over HTTPS and sign in with the same credentials as `/feedback`. Use completion-period filters to compare bans, two-card choices, and outcomes in completed online games, including guest games. |
 | Check cleanup | Hourly job removes inactive unfinished games, expired seats for finished games, expired sessions, and unclaimed accounts. See [retention](gameplay.md#retention). Finished games and events remain. |
 | Scale | Keep one replica until load is measured. Games can span replicas; room-creation limits are per replica. |
 
