@@ -50,6 +50,27 @@ describe('feedback review', () => {
     try {
       const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
       expect((await fetch(`${base}/feedback`)).status).toBe(503);
+      expect((await fetch(`${base}/statistics`)).status).toBe(503);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await pool.end();
+    }
+  });
+
+  it('opens admin views without a password only to loopback requests in local development', async () => {
+    const pool = new pg.Pool();
+    const store = new GameStore(pool);
+    vi.spyOn(store, 'listFeedback').mockResolvedValue([]);
+    const handler = createHandler(store, { feedbackPassword: '', openAdminToLoopback: true });
+    const server = createServer((req, res) => void handler(req, res));
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      expect((await fetch(`${base}/feedback`)).status).toBe(200);
+      const remote = { socket: { remoteAddress: '192.168.1.20' }, headers: {}, url: '/feedback', method: 'GET' };
+      let status = 0;
+      await handler(remote as never, { headersSent: false, writeHead: (code: number) => { status = code; }, setHeader() {}, end() {} } as never);
+      expect(status).toBe(503);
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
       await pool.end();

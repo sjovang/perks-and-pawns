@@ -97,8 +97,11 @@ if (dev || process.env.MIGRATE_ON_START === 'true') {
 }
 
 const publicOrigin = (process.env.PUBLIC_URL?.trim() || dev) ? auth.publicUrl.origin : undefined;
+// Without FEEDBACK_ADMIN_PASSWORD, local development opens /feedback and /statistics to this machine only.
+const openAdminToLoopback = dev && !process.env.FEEDBACK_ADMIN_PASSWORD;
+if (openAdminToLoopback) console.log('Feedback and statistics views are open without a password to requests from this machine. Set FEEDBACK_ADMIN_PASSWORD to require sign-in.');
 const handler = createHandler(store, {
-  accounts: new AccountStore(pool), auth, publicOrigin, isShuttingDown: () => shuttingDown,
+  accounts: new AccountStore(pool), auth, publicOrigin, openAdminToLoopback, isShuttingDown: () => shuttingDown,
   ...(discordSignIn ? { challenges: new ChallengeStore(pool, store) } : {}), discordPublicKey: discordKey,
 });
 const vite = dev ? await (await import('vite')).createServer({
@@ -107,7 +110,7 @@ const vite = dev ? await (await import('vite')).createServer({
   plugins: [{ name: 'public-origin', transformIndexHtml: html => html.replaceAll(publicOriginToken, publicOrigin ?? '') }],
 }) : null;
 onRequest = (req, res) => {
-  if (vite && !req.url?.startsWith('/api/') && !/^\/feedback(?:\/|\?|$)/.test(req.url || '') && !['/healthz', '/readyz'].includes(req.url || '')) vite.middlewares(req, res, () => void handler(req, res));
+  if (vite && !req.url?.startsWith('/api/') && !/^\/(?:feedback(?:\/|\?|$)|statistics(?:\?|$))/.test(req.url || '') && !['/healthz', '/readyz'].includes(req.url || '')) vite.middlewares(req, res, () => void handler(req, res));
   else void handler(req, res);
 };
 console.log(`Perks & Pawns listening on http://localhost:${port}`);

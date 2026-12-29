@@ -10,6 +10,7 @@ import type { AuthConfig } from '../../server/oidc';
 import { GameStore } from '../../server/store';
 import { ChallengeStore } from '../../server/challenges';
 import { discordPublicKey } from '../../server/discord';
+import { statisticsPeriods } from '../../server/power-statistics';
 import { powers } from '../../src/powerups';
 import { startFakeIdp, type FakeIdp } from '../fake-idp';
 
@@ -106,6 +107,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const authorization = `Basic ${Buffer.from('feedback:review-password').toString('base64')}`;
     const review = await fetch(`${app.url}/feedback`, { headers: { authorization } });
     expect(await review.text()).toContain('A helpful suggestion.');
+    expect((await fetch(`${app.url}/statistics`, { headers: { authorization } })).status).toBe(200);
     const feedback = await appPool.query<{ id: string }>('SELECT id FROM feedback WHERE message = $1', ['A helpful suggestion.']);
     const deleted = await fetch(`${app.url}/feedback/${feedback.rows[0].id}/discard`, {
       method: 'POST', headers: { authorization, origin: app.url }, redirect: 'manual',
@@ -145,6 +147,62 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(rows.rows).toEqual([{ message: 'Great game!' }]);
   });
 
+  it('aggregates guest-game bans, resolved choices and outcomes by completion period', async () => {
+    const app = await startInstance({ feedbackPassword: 'review-password' });
+    const store = new GameStore(app.pool);
+    const headers = { authorization: `Basic ${Buffer.from('feedback:review-password').toString('base64')}` };
+    const path = `${app.url}/statistics`;
+    expect((await fetch(path)).status).toBe(401);
+    expect((await fetch(path, { headers: { authorization: 'Basic d3Jvbmc6d3Jvbmc=' } })).status).toBe(401);
+    expect((await fetch(path, { method: 'POST', headers })).status).toBe(405);
+
+    const ids = ['stats-recent', 'stats-previous', 'stats-active'];
+    try {
+      await db.query(`INSERT INTO games (id, snapshot, snapshot_version, status, result, finished_at) VALUES
+        ($1, '{"draft":["scout","smoke"]}', 1, 'finished', '{"winner":"white"}', now() - interval '5 days'),
+        ($2, '{"draft":["scout","smoke"]}', 1, 'finished', '{"winner":null}', now() - interval '40 days'),
+        ($3, '{"draft":["scout","smoke"]}', 1, 'active', NULL, NULL)`, ids);
+      await db.query(`INSERT INTO game_events (game_id, seq, type, side, payload) VALUES
+        ($1, 1, 'ban', 'white', '{"power":"smoke"}'),
+        ($1, 2, 'offer', 'white', '{"powers":["scout","recon"]}'),
+        ($1, 3, 'offer', 'black', '{"powers":["scout","expand"]}'),
+        ($1, 4, 'power', 'white', '{"power":"scout"}'),
+        ($1, 5, 'power', 'black', '{"power":"scout"}'),
+        ($1, 6, 'offer', 'white', '{"powers":["watch","scout"]}'),
+        ($1, 7, 'power', 'white', '{"power":"scout","offered":["recon","scout"]}'),
+        ($1, 8, 'offer', 'black', '{"powers":["scout","recon"]}'),
+        ($2, 1, 'power', 'black', '{"power":"scout"}'),
+        ($3, 1, 'ban', 'white', '{"power":"scout"}')`, ids);
+
+      const all = await store.powerStatistics(statisticsPeriods[0]);
+      expect(all).toMatchObject({ games: 2, offers: 4, choices: 3 });
+      expect(all.cards).toEqual(expect.arrayContaining([
+        { id: 'scout', drafted: 2, banned: 0, choices: 3, picked: 3, activations: 4, wins: 1, losses: 1, draws: 1 },
+        { id: 'smoke', drafted: 2, banned: 1, choices: 0, picked: 0, activations: 0, wins: 0, losses: 0, draws: 0 },
+      ]));
+      expect(all.pairs).toHaveLength(2);
+      expect(all.pairs).toEqual(expect.arrayContaining([
+        { first: 'recon', second: 'scout', firstPicks: 0, secondPicks: 2 },
+        { first: 'expand', second: 'scout', firstPicks: 0, secondPicks: 1 },
+      ]));
+      expect(await store.powerStatistics(statisticsPeriods[2])).toMatchObject({
+        games: 1, offers: 0, choices: 0, pairs: [],
+        cards: expect.arrayContaining([expect.objectContaining({ id: 'scout', activations: 1, draws: 1 })]),
+      });
+      const page = await fetch(`${path}?period=30&order=picks`, { headers });
+      expect(page.status).toBe(200);
+      expect(page.headers.get('cache-control')).toBe('no-store');
+      expect(page.headers.get('x-robots-tag')).toContain('noindex');
+      expect(await page.text()).toContain('<strong>1</strong> completed games');
+      const head = await fetch(path, { method: 'HEAD', headers });
+      expect(head.status).toBe(200);
+      expect(await head.text()).toBe('');
+    } finally {
+      await db.query('DELETE FROM games WHERE id = ANY($1::text[])', [ids]);
+      await stopInstance(app);
+    }
+  });
+
   it('shares games between servers and survives server replacement', async () => {
     const a = await startInstance(), b = await startInstance();
     const host = (await call(a.url, '/api/rooms', { method: 'POST' })).body;
@@ -174,6 +232,8 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const whiteView = (await call(c.url, room, { token: white.token })).body;
     const blackView = (await call(c.url, room, { token: black.token })).body;
     expect(whiteView).toMatchObject({ side: 'white', turn: 'black', phase: 'playing', interval: 8, joined: true, online: true });
+    expect(whiteView.initiative).toBe(blackView.initiative);
+    expect(whiteView.initiative).toBe(-0.2);
     expect(whiteView.board[4][4]).toMatchObject({ side: 'white', type: 'pawn' });
     // Fog of war: neither player receives the opponent's back rank.
     expect(whiteView.board[0][0]).toBeNull();
@@ -197,7 +257,8 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const act = (token: string, body: unknown) => call(server.url, `${room}/action`, { method: 'POST', token, body });
     const view = async (token: string) => (await call(server.url, room, { token })).body;
     expect((await act(host.token, { type: 'setup', interval: 6, fogOfWar: 'false' })).status).toBe(400);
-    expect((await act(host.token, { type: 'setup', interval: 6, fogOfWar: false })).status).toBe(200);
+    expect((await act(host.token, { type: 'setup', interval: 6, initiativeEnabled: 'false' })).status).toBe(400);
+    expect((await act(host.token, { type: 'setup', interval: 6, fogOfWar: false, initiativeEnabled: false })).status).toBe(200);
     const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
     const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
     const { draft } = await view(guest.token);
@@ -206,11 +267,13 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] })).status).toBe(200);
     const blackView = await view(black.token);
     expect(blackView).toMatchObject({
-      phase: 'playing', fogOfWar: false, threatened: [], attacking: [], attackTargets: [],
+      phase: 'playing', fogOfWar: false, initiativeEnabled: false, initiative: null, threatened: [], attacking: [], attackTargets: [],
       moves: [{ side: 'white', from: 'e2', to: 'e4' }],
     });
     expect(blackView.board[7][0]).toEqual({ side: 'white', type: 'rook' });
-    expect((await view(white.token)).board[0][0]).toEqual({ side: 'black', type: 'rook' });
+    const whiteView = await view(white.token);
+    expect(whiteView.initiativeEnabled).toBe(false);
+    expect(whiteView.board[0][0]).toEqual({ side: 'black', type: 'rook' });
   });
 
   it('returns only the mover’s committed landing when fog shortens a capture', async () => {

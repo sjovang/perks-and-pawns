@@ -33,7 +33,7 @@ test('clear-board matches leave fog-only cards out of the draft and offers, and 
   expect(applyPower(clear, 'white', 'decoy', '2,4').board[2][4]).toMatchObject({ side: 'white', decoy: true });
 });
 
-test.each([6, 8, 10])('power-ups are due after every %i completed moves per player', interval => {
+test.each([4, 6, 8, 10])('power-ups are due after every %i completed moves per player', interval => {
   expect(isPowerDue(0, interval, 0)).toBe(false);
   expect(isPowerDue(interval - 1, interval, 0)).toBe(false);
   expect(isPowerDue(interval, interval, 0)).toBe(true);
