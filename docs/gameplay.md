@@ -145,7 +145,7 @@ Older games use verified move and power history for draw tracking where availabl
 | --- | --- |
 | Sign-in | Optional; Discord is the only OpenID Connect provider. Choose **Sign in with Discord**, then a permanent username: 6–32 letters, digits, underscores, or hyphens. Names are case-insensitively unique and [screened](../server/username-policy.ts). |
 | Seat ownership | Creating or joining while signed in links that seat to your account. It follows sign-in and sign-out until the board opens. Games played signed out are not added to your profile. |
-| Profile | Select your username to open `/profile`. See win/draw/loss totals, active games most recently played first, and finished games newest first (25 per page). **Continue** requires this browser to hold the seat. |
+| Profile | Select your username to open `/profile`. See win/draw/loss totals, active games most recently played first, and finished games newest first (25 per page). **Continue** requires this browser to hold the seat. **Discard** removes a private game you created and disables its invite link, as long as no opponent has joined. |
 | Avatar | Select **Change avatar**, choose one of the six chess pieces, then **Save avatar**. The default is a pawn. In games your avatar matches your side, White or Black. |
 | Game history | Shows opponent username (or **Anonymous player**), your side, your score, and how the game ended. Opponents see your username in their own history. |
 | Account controls | **Sign out** and **Delete account** are on the profile. Deletion removes your account, sessions, rating/history, and game links; opponents keep their games without your name. |
@@ -164,7 +164,8 @@ Older games use verified move and power history for draw tracking where availabl
 
 | Data | Retention |
 | --- | --- |
-| Unfinished games | Removed after 24 hours without activity. |
+| Private games waiting for an opponent | Expire 72 hours after creation, even if the host opens the game. |
+| Unfinished games with two players | Expire after 24 hours without activity. |
 | Finished games | Games and moves are kept indefinitely by the app and survive restarts and redeployments. Seat access expires after 24 hours without opening the game. |
 | Sign-in sessions | Expire after 30 days. Only token digests are stored for sessions and game seats. Accounts that never choose a username are removed after 24 hours. |
 | Discord data | Only the `openid` scope is requested. The app keeps the opaque user ID, not your name, email, avatar, or Discord handle. The access token is discarded. |

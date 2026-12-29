@@ -406,6 +406,14 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
     const match = /^\/api\/rooms\/([A-Za-z0-9_-]{1,64})(?:\/(join|action))?$/.exec(url.pathname);
     if (match) {
       const [, id, operation] = match;
+      if (!operation && req.method === 'DELETE' && signedInUser) {
+        requireSameOrigin(req);
+        if (!authLimiter.allow(clientKey(req, trustProxy))) return json(res, 429, { error: 'Too many attempts. Try again later.' });
+        const userId = await signedInUser(req);
+        if (!userId) return json(res, 401, { error: 'Sign in to discard your game.' });
+        await store.discard(id, userId);
+        return json(res, 200, { ok: true });
+      }
       if (operation === 'join' && req.method === 'POST') {
         if (!limiter.allow(clientKey(req, trustProxy))) return json(res, 429, { error: 'Too many attempts. Try again later.' });
         return json(res, 200, await store.join(id, await signedInUser?.(req) ?? null));
