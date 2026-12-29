@@ -4,3 +4,10 @@ dist-server/
 *.tsbuildinfo
 scripts/.venv/
 __pycache__/
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.sql
+*.dump
