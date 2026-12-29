@@ -86,8 +86,9 @@ function parseAction(value: unknown): RoomAction {
   if (action.type === 'concede' || action.type === 'offer-draw') return { type: action.type };
   if (action.type === 'respond-draw' && typeof action.accept === 'boolean') return { type: 'respond-draw', accept: action.accept };
   if (action.type === 'setup' && typeof action.interval === 'number' && (action.fogOfWar === undefined || typeof action.fogOfWar === 'boolean') &&
+      (action.initiativeEnabled === undefined || typeof action.initiativeEnabled === 'boolean') &&
       (action.variant === undefined || action.variant === 'standard' || action.variant === 'chess960')) {
-    return { type: 'setup', interval: action.interval, fogOfWar: action.fogOfWar, ...(action.variant === undefined ? {} : { variant: action.variant }) };
+    return { type: 'setup', interval: action.interval, fogOfWar: action.fogOfWar, initiativeEnabled: action.initiativeEnabled, ...(action.variant === undefined ? {} : { variant: action.variant }) };
   }
   if (action.type === 'ban' && isPowerId(action.id)) return { type: 'ban', id: action.id };
   if (action.type === 'power' && isPowerId(action.id) && (action.target === undefined || typeof action.target === 'string')) {

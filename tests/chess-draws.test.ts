@@ -5,7 +5,7 @@ import { positionKey, startHistory } from '../src/rules';
 
 function playing() {
   const game = new Match();
-  game.act('white', { type: 'setup', interval: 10, fogOfWar: false });
+  game.act('white', { type: 'setup', interval: 8, fogOfWar: false });
   game.act('white', { type: 'ban', id: game.draft[0] });
   game.act('black', { type: 'ban', id: game.draft[1] });
   return game;
@@ -84,7 +84,7 @@ describe('resignation against a bare king', () => {
   });
 });
 
-it.each([6, 8, 10])('unlocks agreement only after the third choice per player at interval %i', interval => {
+it.each([4, 6, 8, 10])('unlocks agreement only after the third choice per player at interval %i', interval => {
   const game = playing();
   game.interval = interval;
   game.counts.white = interval * 3 - 1;
@@ -238,7 +238,7 @@ describe('50 moves by each player without a pawn move or capture', () => {
   let game: Match;
   beforeAll(() => {
     game = new Match();
-    game.act('white', { type: 'setup', interval: 10 });
+    game.act('white', { type: 'setup', interval: 8 });
     // Only kings move. With these bans no available perk can change the board geometry or obstruct their paths.
     game.draft = ['expand', 'decoy', 'recon', 'scout', 'watch'];
     game.act('white', { type: 'ban', id: 'expand' });

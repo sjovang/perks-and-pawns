@@ -6,6 +6,11 @@ import { powers, targets } from '../src/powerups';
 const now = '2026-01-01T00:00:00.000Z';
 const random = () => 0;
 
+test('accepts the available power-up intervals for new matches', () => {
+  for (const interval of [4, 6, 8]) expect(createMatch(interval, now, random).interval).toBe(interval);
+  expect(() => createMatch(10, now, random)).toThrow('Invalid power-up interval');
+});
+
 function playing(): Match {
   let match = createMatch(6, now, random);
   match = applyMatchAction(match, 'white', { type: 'ban', power: match.draft[0] }, now, random);

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { initialBoard, type Board } from '../src/game';
 import { estimateInitiative } from '../src/initiative';
 
-const estimate = (board: Board) => estimateInitiative({ board, fogOfWar: false });
+const estimate = (board: Board) => estimateInitiative(board);
 
 describe('initiative estimate', () => {
   it('starts even and gives the white and black sides opposite signs', () => {
@@ -28,12 +28,11 @@ describe('initiative estimate', () => {
     expect(estimate(board)).toBe(5);
   });
 
-  it('ignores private perk flags and does not estimate a fogged board', () => {
+  it('ignores private perk flags', () => {
     const board = initialBoard();
     board[4][4] = { side: 'black', type: 'pawn', decoy: true };
     const score = estimate(board);
     board[4][4] = { side: 'black', type: 'pawn' };
     expect(estimate(board)).toBe(score);
-    expect(estimateInitiative({ board, fogOfWar: true })).toBeNull();
   });
 });
