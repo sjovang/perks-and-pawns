@@ -691,6 +691,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
   it('expires inactive unfinished games but keeps finished games and their history', async () => {
     const server = await startInstance();
     const stale = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
+    await call(server.url, `/api/rooms/${stale.id}/join`, { method: 'POST' });
     const finished = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
     const guest = (await call(server.url, `/api/rooms/${finished.id}/join`, { method: 'POST' })).body;
     const [white, black] = finished.side === 'white' ? [finished, guest] : [guest, finished];
@@ -949,10 +950,10 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
         record: { played: 2, wins: 1, draws: 1, losses: 0 },
         // Unfinished games are listed apart from the history, most recently played first.
         active: [
-          { id: solo.id, side: solo.side, opponent: null, status: 'active', startedAt: expect.any(String) },
-          { id: active.id, side: activeGuest.side, opponent: 'Bob_Plays', status: 'active', startedAt: expect.any(String) },
-          { id: claimed.id, side: claimed.side, opponent: null, status: 'waiting', startedAt: expect.any(String) },
-          { id: waiting.id, side: waiting.side, opponent: null, status: 'waiting', startedAt: expect.any(String) },
+          { id: solo.id, side: solo.side, opponent: null, status: 'active', startedAt: expect.any(String), canDiscard: false },
+          { id: active.id, side: activeGuest.side, opponent: 'Bob_Plays', status: 'active', startedAt: expect.any(String), canDiscard: false },
+          { id: claimed.id, side: claimed.side, opponent: null, status: 'waiting', startedAt: expect.any(String), canDiscard: true },
+          { id: waiting.id, side: waiting.side, opponent: null, status: 'waiting', startedAt: expect.any(String), canDiscard: true },
         ],
         moreActive: false,
         games: [
@@ -976,7 +977,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       });
 
       // Expired unfinished games drop out; finished games keep their links after seat cleanup.
-      await db.query(`UPDATE games SET last_activity_at = now() - interval '25 hours' WHERE id = $1`, [waiting.id]);
+      await db.query(`UPDATE games SET created_at = now() - interval '72 hours' WHERE id = $1`, [waiting.id]);
       await db.query(`UPDATE game_seats SET last_seen_at = now() - interval '25 hours' WHERE game_id = $1`, [won.id]);
       await new GameStore(db).cleanup();
       const cleaned = (await profile(alice)).body;
@@ -989,6 +990,46 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       expect(afterDelete.active[1]).toMatchObject({ id: active.id, opponent: null });
       expect(afterDelete.games.at(-1)).toMatchObject({ opponent: null, result: { winner: won.side } });
       expect((await profile(bob)).status).toBe(401);
+    });
+
+    it('expires empty invites at 72 hours and lets only their host discard them before a join', async () => {
+      const { cookie: host } = await signIn('subject-discard-host');
+      const { cookie: other } = await signIn('subject-discard-other');
+      await send(host, '/api/auth/username', 'POST', { username: 'Invite_Host' });
+      await send(other, '/api/auth/username', 'POST', { username: 'Other_Player' });
+      const create = async () => (await call(app.url, '/api/rooms', { method: 'POST', cookie: host })).body;
+      const room = (id: string) => `/api/rooms/${id}`;
+      const join = (id: string) => call(app.url, `${room(id)}/join`, { method: 'POST', cookie: other });
+      const discard = (id: string, cookie?: string) => call(app.url, room(id), { method: 'DELETE', cookie });
+      const profile = async () => (await call(app.url, '/api/profile', { cookie: host })).body.active;
+
+      const waiting = await create();
+      const expired = await create();
+      const removable = await create();
+      await db.query(`UPDATE games SET created_at = now() - interval '71 hours', last_activity_at = now() - interval '25 hours' WHERE id = $1`, [waiting.id]);
+      await db.query(`UPDATE game_seats SET last_seen_at = now() - interval '25 hours' WHERE game_id = $1`, [waiting.id]);
+      await db.query(`UPDATE games SET created_at = now() - interval '72 hours' WHERE id = $1`, [expired.id]);
+      expect(await profile()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: waiting.id, canDiscard: true }),
+        expect.objectContaining({ id: removable.id, canDiscard: true }),
+      ]));
+      expect(await profile()).not.toContainEqual(expect.objectContaining({ id: expired.id }));
+      expect((await call(app.url, room(expired.id), { token: expired.token, cookie: host })).status).toBe(404);
+      expect((await call(app.url, `${room(expired.id)}/action`, {
+        method: 'POST', token: expired.token, cookie: host, body: { type: 'setup', interval: 6 },
+      })).status).toBe(404);
+      expect((await join(expired.id)).status).toBe(404);
+      await new GameStore(db).cleanup();
+      expect((await db.query('SELECT 1 FROM games WHERE id = $1', [expired.id])).rowCount).toBe(0);
+      expect((await join(waiting.id)).status).toBe(200);
+      expect((await call(app.url, room(waiting.id), { token: waiting.token, cookie: host })).status).toBe(200);
+      expect((await discard(waiting.id, host)).status).toBe(409);
+
+      expect((await discard(removable.id)).status).toBe(401);
+      expect((await discard(removable.id, other)).status).toBe(404);
+      expect(await discard(removable.id, host)).toEqual({ status: 200, body: { ok: true } });
+      expect((await join(removable.id)).status).toBe(404);
+      expect(await profile()).toEqual([expect.objectContaining({ id: waiting.id, status: 'active', canDiscard: false })]);
     });
 
     it('pages through long histories by exact start time and game ID, and returns to the profile after sign-in', async () => {

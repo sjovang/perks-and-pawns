@@ -512,6 +512,9 @@ h2, p { margin: 0; }
 .profile-reason { display: block; margin-top: 3px; color: var(--muted); font-size: 13px; line-height: 1.4; }
 .profile-continue { display: inline-flex; align-items: center; min-height: 32px; margin-top: 6px; padding: 0 10px; border: 1px solid var(--line-control); color: var(--utility-ink); font-size: 13px; font-weight: 600; text-decoration: none; }
 .profile-continue:hover { color: var(--pale-ink); background: var(--surface-hover); }
+.profile-game-actions { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--action-gap); }
+.profile-discard { min-height: var(--hit-size); background: transparent; font-family: inherit; }
+.profile-discard[aria-disabled="true"] { cursor: wait; opacity: .72; }
 .profile-games-status { margin-top: 12px; color: var(--muted); font-size: 14px; line-height: 1.5; }
 .profile-games-status:empty { display: none; }
 .profile-games-status:focus { outline: none; }

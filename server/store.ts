@@ -12,8 +12,19 @@ export class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-/** Unfinished games, and seat access to finished games, expire after this much inactivity. */
+/** Games with two players, and seat access to finished games, expire after this much inactivity. */
 export const INACTIVITY = '24 hours';
+// Unfinished games keep both seat rows once joined. Finished games can lose their seats during cleanup.
+const hasOpponent = `EXISTS (SELECT 1 FROM game_seats s WHERE s.game_id = g.id OFFSET 1)`;
+const gameExpired = (inactivity: string) => `g.status <> 'finished' AND CASE WHEN ${hasOpponent}
+  THEN g.last_activity_at < now() - ${inactivity}::interval
+  ELSE g.created_at <= now() - interval '72 hours' END`;
+// A host who waited longer than INACTIVITY must still be able to return once the second seat is claimed.
+const seatExpired = (inactivity: string) => `s.last_seen_at < now() - ${inactivity}::interval
+  AND (g.status = 'finished' OR NOT EXISTS (
+    SELECT 1 FROM game_seats guest WHERE guest.game_id = g.id AND guest.side <> s.side
+      AND guest.joined_at >= now() - ${inactivity}::interval
+  ))`;
 /** An opponent counts as connected if they polled within this window. */
 const PRESENCE = '15 seconds';
 /** Heartbeat writes are coalesced so the 1.5-second polling does not write on every request. */
@@ -55,8 +66,8 @@ type RematchAction = { type: 'offer-rematch' } | { type: 'respond-rematch'; acce
 export type RoomAction = MatchAction | RematchAction | { type: 'react'; emoji: ReactionEmoji };
 /** Resolves the requester's signed-in account, or null when signed out. */
 export type AccountLookup = () => Promise<string | null>;
-/** An unfinished game on a signed-in player's profile. It stays listed until it finishes or expires after INACTIVITY. */
-export type ActiveGame = { id: string; side: Side; opponent: string | null; status: 'waiting' | 'active'; startedAt: string };
+/** An unfinished, unexpired game on a signed-in player's profile. */
+export type ActiveGame = { id: string; side: Side; opponent: string | null; status: 'waiting' | 'active'; startedAt: string; canDiscard: boolean };
 /** A finished game in a signed-in player's history. */
 export type FinishedGame = { side: Side; opponent: string | null; result: MatchResult; startedAt: string };
 export type PlayerRecord = { played: number; wins: number; draws: number; losses: number };
@@ -224,7 +235,7 @@ export class GameStore {
   private async lockOpenGame(client: pg.PoolClient, id: string): Promise<{ hostSide: Side; finished: boolean }> {
     const game = await client.query<{ host_side: Side; expired: boolean; status: string }>(
       `SELECT e.side AS host_side, g.status,
-              g.status <> 'finished' AND g.last_activity_at < now() - $2::interval AS expired
+              ${gameExpired('$2')} AS expired
        FROM games g JOIN game_events e ON e.game_id = g.id AND e.seq = 1 AND e.type = 'created'
        WHERE g.id = $1 FOR UPDATE OF g`,
       [id, INACTIVITY],
@@ -248,6 +259,25 @@ export class GameStore {
     await client.query('UPDATE games SET last_activity_at = now(), updated_at = now() WHERE id = $1', [id]);
     await this.appendEvents(client, id, [{ type: 'joined', side }]);
     return { token, side };
+  }
+
+  /** Discards a private invite on behalf of its signed-in host, without needing the original browser's seat token. */
+  async discard(id: string, userId: string): Promise<void> {
+    await this.transaction(async client => {
+      // Read ownership and the second seat after acquiring the lock, so a racing join cannot be missed.
+      await client.query('SELECT 1 FROM games WHERE id = $1 FOR UPDATE', [id]);
+      const { rows: [game] } = await client.query<{ joined: boolean; expired: boolean; status: string }>(
+        `SELECT ${hasOpponent} AS joined, ${gameExpired('$3')} AS expired, g.status
+         FROM games g
+         JOIN game_events e ON e.game_id = g.id AND e.seq = 1 AND e.type = 'created'
+         JOIN game_seats s ON s.game_id = g.id AND s.side = e.side
+         WHERE g.id = $1 AND s.user_id = $2 AND NOT EXISTS (SELECT 1 FROM game_challenges c WHERE c.game_id = g.id)`,
+        [id, userId, INACTIVITY],
+      );
+      if (!game || game.expired) throw notFound();
+      if (game.joined || game.status === 'finished') throw new HttpError(409, 'Only games still waiting for an opponent can be discarded.');
+      await client.query('DELETE FROM games WHERE id = $1', [id]);
+    });
   }
 
   /**
@@ -343,8 +373,8 @@ export class GameStore {
                 WHERE r.id = g.rematch->>'id' AND rs.last_seen_at >= now() - $3::interval
                   AND (r.status = 'finished' OR r.last_activity_at >= now() - $3::interval)
               ) AS rematch_accessible,
-              g.status <> 'finished' AND g.last_activity_at < now() - $3::interval AS expired,
-              s.side, s.last_seen_at < now() - $3::interval AS seat_expired, s.user_id,
+              ${gameExpired('$3')} AS expired,
+              s.side, ${seatExpired('$3')} AS seat_expired, s.user_id,
               s.side = creator.side AS host,
               (g.status = 'finished' OR EXISTS (
                 SELECT 1 FROM game_seats guest WHERE guest.game_id = g.id AND guest.side <> creator.side
@@ -357,9 +387,7 @@ export class GameStore {
                  AND o.reaction_sent_at > now() - $5 * interval '1 millisecond') AS opponent_reaction,
               ARRAY(
                 SELECT e.payload FROM game_events e
-                WHERE e.game_id = g.id AND s.last_seen_at >= now() - $3::interval
-                  AND (g.status = 'finished' OR g.last_activity_at >= now() - $3::interval)
-                  AND e.type IN ('setup', 'move', 'power')
+                WHERE e.game_id = g.id AND s.side IS NOT NULL AND e.type IN ('setup', 'move', 'power')
                 ORDER BY e.seq
               ) AS history,
               -- A rated game's history names its players even after their seat credentials expire.
@@ -378,7 +406,7 @@ export class GameStore {
     );
     const row = rows[0];
     if (!row || row.expired) throw notFound();
-    if (!row.side || row.seat_expired) throw invalidSeat();
+    if (!row.side || (row.joined && row.seat_expired)) throw invalidSeat();
     if (account && pregame(row.snapshot.phase)) {
       const userId = await account();
       if (userId !== row.user_id) {
@@ -405,11 +433,11 @@ export class GameStore {
       if (!saved || match.phase === 'over') return this.view(id, token);
     }
     await this.pool.query(
-      `WITH seat AS (
-         UPDATE game_seats SET last_seen_at = now()
-         WHERE game_id = $1 AND side = $2 AND last_seen_at < now() - $3::interval RETURNING 1)
-       UPDATE games SET last_activity_at = now()
-       WHERE id = $1 AND status <> 'finished' AND last_activity_at < now() - $4::interval`,
+      `WITH game AS (
+         UPDATE games SET last_activity_at = now()
+         WHERE id = $1 AND status <> 'finished' AND last_activity_at < now() - $4::interval RETURNING id)
+       UPDATE game_seats SET last_seen_at = now()
+       WHERE game_id = COALESCE((SELECT id FROM game), $1) AND side = $2 AND last_seen_at < now() - $3::interval`,
       [id, row.side, SEAT_HEARTBEAT, GAME_HEARTBEAT],
     );
     const players: PlayerView['players'] = {};
@@ -436,19 +464,20 @@ export class GameStore {
     return this.transaction(async client => {
       const game = await client.query<{ snapshot: MatchSnapshot; host_side: Side; expired: boolean; rematch: Rematch | null }>(
         `SELECT g.snapshot, g.rematch, e.side AS host_side,
-                g.status <> 'finished' AND g.last_activity_at < now() - $2::interval AS expired
+                ${gameExpired('$2')} AS expired
          FROM games g JOIN game_events e ON e.game_id = g.id AND e.seq = 1 AND e.type = 'created'
          WHERE g.id = $1 FOR UPDATE OF g`,
         [id, INACTIVITY],
       );
       if (!game.rowCount || game.rows[0].expired) throw notFound();
       const seats = await client.query<{ side: Side; token_hash: Buffer; seat_expired: boolean }>(
-        'SELECT side, token_hash, last_seen_at < now() - $2::interval AS seat_expired FROM game_seats WHERE game_id = $1',
+        `SELECT s.side, s.token_hash, ${seatExpired('$2')} AS seat_expired
+         FROM game_seats s JOIN games g ON g.id = s.game_id WHERE g.id = $1`,
         [id, INACTIVITY],
       );
       const hash = digest(token);
       const seat = seats.rows.find(item => item.token_hash.equals(hash));
-      if (!seat || seat.seat_expired) throw invalidSeat();
+      if (!seat || (seat.seat_expired && (seats.rows.length === 2 || game.rows[0].snapshot.phase === 'over'))) throw invalidSeat();
       if (action.type === 'offer-rematch' || action.type === 'respond-rematch') {
         if (!seats.rows.some(item => item.side !== seat.side && !item.seat_expired)) {
           throw new HttpError(409, 'Your opponent’s seat has expired.');
@@ -531,16 +560,16 @@ export class GameStore {
     }
   }
 
-  /** A player's unfinished games, most recently played or opened first. Games past INACTIVITY are left out: they can't be continued and cleanup deletes them. */
+  /** A player's unexpired unfinished games, most recently played or opened first. */
   async activeGames(userId: string, limit = ACTIVE_GAMES_LIMIT): Promise<{ games: ActiveGame[]; more: boolean }> {
-    const { rows } = await this.pool.query<{ id: string; side: Side; opponent: string | null; started_at: string; joined: boolean }>(
+    const { rows } = await this.pool.query<{ id: string; side: Side; opponent: string | null; started_at: string; joined: boolean; challenge: boolean }>(
       `SELECT g.id, p.side, u.username AS opponent, ${startedAtText} AS started_at,
-              EXISTS (SELECT 1 FROM game_seats s WHERE s.game_id = g.id AND s.side <> p.side) AS joined
+              ${hasOpponent} AS joined, EXISTS (SELECT 1 FROM game_challenges c WHERE c.game_id = g.id) AS challenge
        FROM game_players p
        JOIN games g ON g.id = p.game_id
        LEFT JOIN game_players o ON o.game_id = p.game_id AND o.side <> p.side
        LEFT JOIN users u ON u.id = o.user_id
-       WHERE p.user_id = $1 AND g.status <> 'finished' AND g.last_activity_at >= now() - $2::interval
+       WHERE p.user_id = $1 AND g.status <> 'finished' AND NOT (${gameExpired('$2')})
        ORDER BY g.last_activity_at DESC, g.created_at DESC, g.id DESC
        LIMIT $3`,
       [userId, INACTIVITY, limit + 1],
@@ -548,6 +577,7 @@ export class GameStore {
     return {
       games: rows.slice(0, limit).map(row => ({
         id: row.id, side: row.side, opponent: row.opponent, status: row.joined ? 'active' : 'waiting', startedAt: row.started_at,
+        canDiscard: !row.joined && !row.challenge,
       })),
       more: rows.length > limit,
     };
@@ -586,17 +616,26 @@ export class GameStore {
     return rows[0];
   }
 
-  /** Deletes unfinished games and finished-game seat credentials that have been inactive past INACTIVITY. Finished games and events are kept. */
+  /** Deletes expired unfinished games and expired finished-game seat credentials. Finished games and events are kept. */
   async cleanup(batchSize = 500): Promise<{ games: number; seats: number }> {
     let games = 0, seats = 0, count: number;
     do {
-      count = (await this.pool.query(
-        `DELETE FROM games WHERE id IN (
-           SELECT id FROM games WHERE status <> 'finished' AND last_activity_at < now() - $1::interval
-           ORDER BY last_activity_at LIMIT $2 FOR UPDATE SKIP LOCKED)`,
-        [INACTIVITY, batchSize],
-      )).rowCount ?? 0;
-      games += count;
+      count = await this.transaction(async client => {
+        const { rows } = await client.query<{ id: string }>(
+          `SELECT g.id FROM games g WHERE ${gameExpired('$1')}
+           ORDER BY g.last_activity_at LIMIT $2 FOR UPDATE SKIP LOCKED`,
+          [INACTIVITY, batchSize],
+        );
+        if (rows.length) {
+          // Recheck with a fresh snapshot in case an opponent joined while the batch was being locked.
+          const removed = await client.query(
+            `DELETE FROM games g WHERE g.id = ANY($1) AND ${gameExpired('$2')}`,
+            [rows.map(row => row.id), INACTIVITY],
+          );
+          games += removed.rowCount ?? 0;
+        }
+        return rows.length;
+      });
     } while (count === batchSize);
     do {
       count = (await this.pool.query(

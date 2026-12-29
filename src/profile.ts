@@ -65,6 +65,7 @@ export function initProfile({ onExpired }: { onExpired: () => void }): { update:
   const activePanel = query<HTMLElement>('#profile-active');
   const activeRows = query<HTMLTableSectionElement>('#profile-active-rows');
   const activeStatus = query<HTMLElement>('#profile-active-status');
+  const discardStatus = query<HTMLElement>('#profile-discard-status');
   const historyPanel = query<HTMLElement>('#profile-history');
   const accountPanel = query<HTMLElement>('#profile-account');
   const table = query<HTMLTableElement>('#profile-games');
@@ -81,6 +82,7 @@ export function initProfile({ onExpired }: { onExpired: () => void }): { update:
   let loading = false;
   let expired = false;
   let generation = 0;
+  let activeGeneration = 0;
 
   root.hidden = false;
   document.title = 'Your profile — Perks & Pawns';
@@ -172,15 +174,53 @@ export function initProfile({ onExpired }: { onExpired: () => void }): { update:
     const state = row.insertCell();
     state.className = 'profile-result';
     state.append(span(waiting ? 'profile-outcome status-waiting' : 'profile-outcome', waiting ? 'Waiting for opponent' : 'In progress'));
+    const actions = document.createElement('div');
+    actions.className = 'profile-game-actions';
     if (hasSeat(game.id)) {
       const link = document.createElement('a');
       link.className = 'profile-continue';
       link.href = `/?game=${encodeURIComponent(game.id)}`;
       link.textContent = 'Continue';
       link.setAttribute('aria-label', game.opponent ? `Continue game against ${game.opponent}` : `Continue game started ${date}`);
-      state.append(link);
+      actions.append(link);
     }
+    if (game.canDiscard) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'profile-continue profile-discard';
+      button.textContent = 'Discard';
+      button.setAttribute('aria-label', `Discard game created ${date}`);
+      button.addEventListener('click', () => void discard(game.id, button));
+      actions.append(button);
+    }
+    if (actions.childElementCount) state.append(actions);
     return row;
+  }
+
+  async function discard(id: string, button: HTMLButtonElement) {
+    if (button.hasAttribute('aria-disabled') || !window.confirm('Discard this game? Its invite link will stop working.')) return;
+    const name = shown;
+    button.setAttribute('aria-disabled', 'true');
+    discardStatus.textContent = 'Discarding game…';
+    const { status: result } = await accountRequest(`/api/rooms/${encodeURIComponent(id)}`, 'DELETE');
+    if (name !== shown) return;
+    button.removeAttribute('aria-disabled');
+    if (result === 401) {
+      expired = true;
+      onExpired();
+    } else if (result === 200 || result === 404 || result === 409) {
+      discardStatus.textContent = result === 200 ? 'Game discarded.' : result === 404
+        ? 'This game is no longer available.'
+        : 'Your opponent already joined. The game wasn’t discarded.';
+      if (document.activeElement === button) discardStatus.focus();
+      if (result !== 409) button.closest('tr')?.remove();
+      else button.remove();
+      if (!loading && retry.hidden) updateGameSummary();
+      await refreshActive();
+    } else {
+      discardStatus.textContent = result === 429 ? 'Too many attempts. Wait a few minutes, then try again.'
+        : 'Couldn’t discard the game. Check your connection and try again.';
+    }
   }
 
   function renderFinished(game: FinishedGame): HTMLTableRowElement {
@@ -208,6 +248,35 @@ export function initProfile({ onExpired }: { onExpired: () => void }): { update:
   function showing(total: number): string {
     if (next) return `Showing your ${total} most recent games.`;
     return total === 1 ? 'Showing your only game.' : `Showing all ${total} games.`;
+  }
+
+  function updateGameSummary() {
+    const total = rows.childElementCount;
+    const ongoing = activeRows.childElementCount > 0;
+    activePanel.hidden = !ongoing;
+    table.hidden = total === 0;
+    create.hidden = total > 0 || ongoing;
+    status.textContent = total ? showing(total)
+      : ongoing ? 'Your games appear here once they finish.'
+      : 'No games yet. Games you create or join while signed in appear here.';
+  }
+
+  async function refreshActive() {
+    const id = ++activeGeneration;
+    const response = await accountRequest('/api/profile');
+    if (id !== activeGeneration) return;
+    if (response.status === 401) {
+      expired = true;
+      onExpired();
+    } else {
+      const body = response.body as ProfileResponse | null;
+      if (response.status === 200 && Array.isArray(body?.active)) {
+        showActive(body.active, body.moreActive === true);
+        if (!loading && retry.hidden) updateGameSummary();
+      } else {
+        discardStatus.textContent += ' Reload your profile to refresh the active games list.';
+      }
+    }
   }
 
   async function load(before: string | null) {
@@ -247,14 +316,8 @@ export function initProfile({ onExpired }: { onExpired: () => void }): { update:
     if (body.active) showActive(body.active, body.moreActive === true);
     rows.append(...body.games.map(renderFinished));
     next = body.next;
-    const total = rows.childElementCount;
-    const ongoing = activeRows.childElementCount > 0;
-    table.hidden = total === 0;
-    create.hidden = total > 0 || ongoing;
     more.hidden = !next;
-    status.textContent = total ? showing(total)
-      : ongoing ? 'Your games appear here once they finish.'
-      : 'No games yet. Games you create or join while signed in appear here.';
+    updateGameSummary();
     if (hadFocus && more.hidden) status.focus();
   }
 
@@ -271,12 +334,14 @@ export function initProfile({ onExpired }: { onExpired: () => void }): { update:
     if (name !== null && name === shown) return;
     const wasShown = shown !== null;
     generation++;
+    activeGeneration++;
     loading = false;
     shown = name;
     next = failedPage = null;
     rows.replaceChildren();
     activeRows.replaceChildren();
     activeStatus.textContent = '';
+    discardStatus.textContent = '';
     activePanel.hidden = table.hidden = retry.hidden = more.hidden = create.hidden = true;
     status.textContent = '';
     rating.hidden = true;
