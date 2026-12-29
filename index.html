@@ -77,7 +77,7 @@
               </button>
             </div>
           </div>
-          <p class="power-carousel-note">Every few moves, each player picks one of two from a shared pool.</p>
+          <p class="power-carousel-note">Every few moves, each player picks one of two from a shared pool and keeps it face down until they play it.</p>
           <ul class="carousel-track" id="power-carousel-track" tabindex="0" aria-label="Power-up cards"></ul>
         </section>
       </section>
@@ -265,6 +265,7 @@
               <strong id="white-seat">White</strong>
               <p class="player-status" id="white-status"><span class="player-rating" id="white-rating"></span> <span class="player-indicator" id="white-indicator"></span></p>
             </div>
+            <span id="white-hand" class="hand-backs" role="img" hidden></span>
             <span id="next-perk" class="perk-timing" role="group" tabindex="0" aria-label="Perk countdown" aria-describedby="perk-tip" hidden>
               <svg viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
                 <path fill="currentColor" d="M5 1h6v2H5zM3 3h2v2H3zM11 3h2v2h-2zM1 5h2v6H1zM13 5h2v6h-2zM3 11h2v2H3zM11 11h2v2h-2zM5 13h6v2H5zM7 4h2v3h3v2H7z"/>
@@ -279,20 +280,32 @@
               <strong id="black-seat">Black</strong>
               <p class="player-status" id="black-status"><span class="player-rating" id="black-rating"></span> <span class="player-indicator" id="black-indicator"></span></p>
             </div>
+            <span id="black-hand" class="hand-backs" role="img" hidden></span>
           </div>
         </div>
+        <section id="hand" class="hand" aria-labelledby="hand-title" hidden>
+          <div class="hand-head">
+            <h2 id="hand-title">Your hand</h2>
+            <p id="hand-hint" role="status"></p>
+          </div>
+          <ul id="hand-cards" class="hand-cards" hidden></ul>
+        </section>
 
         <div id="power-resume" class="power-resume" hidden>
-          <p id="power-resume-note">Finish your choice before play can continue.</p>
-          <button type="button" class="power-confirm" id="power-resume-button" aria-describedby="power-resume-note">Resume power choice</button>
+          <p id="power-resume-note">Pick a perk before play can continue.</p>
+          <button type="button" class="power-confirm" id="power-resume-button" aria-describedby="power-resume-note">Resume perk choice</button>
         </div>
         <section id="power-target-prompt" class="power-target-prompt" aria-labelledby="power-target-name" hidden>
           <div class="power-target-copy">
             <strong id="power-target-name"></strong>
+            <p id="power-target-effect"></p>
             <p id="power-target-instruction"></p>
             <p id="power-target-error" role="status"></p>
           </div>
-          <button type="button" class="text-button power-target-back" id="power-back">Back to cards</button>
+          <div class="power-target-actions">
+            <button type="button" class="text-button power-target-back" id="power-back">Back to hand</button>
+            <button type="button" class="power-confirm" id="power-play" hidden></button>
+          </div>
           <div class="power-quadrants" id="power-quadrants" role="group" aria-label="Radar quadrants" hidden></div>
         </section>
 
@@ -365,7 +378,7 @@
 
         <section class="move-log" aria-labelledby="move-log-title">
           <h2 id="move-log-title">Game log</h2>
-          <p id="move-log-empty">No moves or power-ups yet.</p>
+          <p id="move-log-empty">No moves or perks yet.</p>
           <table id="move-log-table" aria-labelledby="move-log-title" hidden>
             <thead><tr><th scope="col">#</th><th scope="col">White</th><th scope="col">Black</th></tr></thead>
             <tbody id="move-log-entries"></tbody>
@@ -459,12 +472,13 @@
       </section>
       <section>
         <h3>Play a perk</h3>
-        <p>The countdown uses only your completed moves. Choose one of two perks on your next turn, then make a regular move. Your king must still be safe when effects expire.</p>
-        <p>Both players share one pool. With fewer than two playable perks left, the pool resets. Both bans and any last playable choice stay. If there’s still a gap, a piece-specific Sentry or Radar gives you a private tactical preview.</p>
+        <p>The countdown uses only your completed moves. When it reaches zero, pick one of two perks on your next turn. It goes to your hand, face down to your opponent: the log only says you picked a perk.</p>
+        <p>On your turn, before your regular move, play any number of cards from your hand, one after another, to build combinations. A played card is named in both players’ logs. Your king must still be safe when effects expire.</p>
+        <p>Both players share one pool, and a picked card leaves it. With fewer than two playable perks left, the pool resets. Both bans and any last playable choice stay. If there’s still a gap, a piece-specific Sentry or Radar gives you a private tactical preview.</p>
       </section>
       <section>
         <h3>Draws</h3>
-        <p>After your third perk, you can offer a draw on your turn. Your opponent must accept or decline. The game draws automatically when the same position occurs three times, or after 50 moves per player without a pawn move or capture. Checkmate takes precedence.</p>
+        <p>After picking your third perk, you can offer a draw on your turn. Your opponent must accept or decline. The game draws automatically when the same position occurs three times, or after 50 moves per player without a pawn move or capture. Checkmate takes precedence.</p>
         <p>Capturing a Decoy, Super Sub and Field Promotion reset the move count. Stalemate and positions where neither side could ever mate are draws.</p>
         <p>After the game, select Rematch above the board. If your opponent accepts, both of you open a new game with the same settings, swapped colors, and fresh perk bans.</p>
       </section>

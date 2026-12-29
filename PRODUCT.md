@@ -26,7 +26,7 @@ Players connect to the same server in separate browsers. The interface presents 
 
 - Private two-player games with Standard or Chess960 starts, promotion choices, checkmate, stalemate, draw agreements and automatic draws.
 - Fog of war limits each player's visibility around their own pieces.
-- Players ban two power-ups before a game and choose between two playable powers at a configurable move interval. Both players are notified when the shared pool resets.
+- Players ban two power-ups before a game and pick one of two playable powers at a configurable move interval. Picked powers wait in a hand the opponent sees only as face-down cards, and can be played in any number on a later turn before moving. Both players are notified when the shared pool resets.
 - The first visual direction is retro pixel art, but the project is early and the interface is open to substantial redesign.
 - No fabricated roadmap, pricing, benchmarks, or production claims.
 

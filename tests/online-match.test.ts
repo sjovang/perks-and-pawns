@@ -1,7 +1,12 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { inCheck, isChess960BackRank, promotions, type PieceType, type Side, type Square } from '../src/game';
 import { Match, type MatchEvent } from '../src/online-match';
-import { powers } from '../src/powerups';
+import { powers, type PowerId } from '../src/powerups';
+
+function pickAndPlay(game: Match, side: Side, id: PowerId, target?: string) {
+  game.act(side, { type: 'pick', id });
+  return game.act(side, { type: 'power', id, target });
+}
 
 function started(interval = 6, fogOfWar?: boolean) {
   const game = new Match();
@@ -126,7 +131,7 @@ describe('multiplayer match', () => {
     expect(black.board[3][4]).toEqual({ side: 'white', type: 'rook' });
     if (glimpse) {
       const expanded = Match.fromSnapshot({ ...saved, phase: 'choice', banned: ['watch', 'scout'], offered: ['expand'] });
-      expanded.act('black', { type: 'power', id: 'expand' });
+      pickAndPlay(expanded, 'black', 'expand');
       expect(expanded.view('black').captureGlimpse).toBe('4,5');
       expect(expanded.view('black').board[4][5]).toEqual({ side: 'white', type: 'rook' });
       expanded.act('black', { type: 'move', from: [1, 8], to: [1, 7] });
@@ -182,21 +187,48 @@ describe('multiplayer match', () => {
     expect(game.view('black').board[2][3]).toEqual({ side: 'white', type: 'pawn' });
   });
 
-  it('only exposes power choices and targets to the acting player', () => {
+  it('keeps a picked card secret in its owner’s hand until they play it on a later turn', () => {
     const game = started();
     game.banned = ['radar', 'watch'];
     game.phase = 'choice';
     game.offered = ['scout', 'recon'];
-    expect(game.view('white').targets.scout.length).toBeGreaterThan(0);
+    expect(game.view('white').targets).toEqual({});
     expect(game.view('black').offered).toEqual([]);
-    expect(game.view('black').targets).toEqual({});
-    expect(() => game.act('black', { type: 'power', id: 'recon' })).toThrow();
-    expect(game.act('white', { type: 'power', id: 'recon' })).toMatchObject([
-      { type: 'power', side: 'white', power: 'recon', offered: ['scout', 'recon'] },
+    expect(() => game.act('black', { type: 'pick', id: 'recon' })).toThrow();
+    expect(() => game.act('white', { type: 'power', id: 'recon' })).toThrow();
+    expect(() => game.act('white', { type: 'pick', id: 'radar' })).toThrow();
+    expect(game.act('white', { type: 'pick', id: 'recon' })).toEqual([
+      { type: 'pick', side: 'white', power: 'recon', offered: ['scout', 'recon'] },
     ]);
-    expect(game.phase).toBe('playing');
-    expect(game.view('white').board[0][0]?.type).toBe('rook');
-    expect(game.view('black').board[7][0]).toBeNull();
+    expect(game.view('white')).toMatchObject({ phase: 'playing', offered: [], hand: ['recon'], opponentHandSize: 0, targets: { recon: [] } });
+    expect(game.view('black')).toMatchObject({ hand: [], opponentHandSize: 1, targets: {} });
+    expect(game.view('white').board[0][0]).toBeNull();
+
+    game.act('white', { type: 'move', from: [6, 4], to: [4, 4] });
+    expect(() => game.act('white', { type: 'power', id: 'recon' })).toThrow();
+    expect(() => game.act('black', { type: 'power', id: 'recon' })).toThrow();
+    game.act('black', { type: 'move', from: [1, 4], to: [3, 4] });
+    const restored = Match.fromSnapshot(JSON.parse(JSON.stringify(game.toSnapshot())));
+    expect(restored.view('white').hand).toEqual(['recon']);
+    expect(restored.act('white', { type: 'power', id: 'recon' })).toMatchObject([{ type: 'power', side: 'white', power: 'recon' }]);
+    expect(restored.view('white')).toMatchObject({ hand: [], targets: {} });
+    expect(restored.view('black').opponentHandSize).toBe(0);
+    expect(restored.view('white').board[0][0]?.type).toBe('rook');
+    expect(() => restored.act('white', { type: 'power', id: 'recon' })).toThrow();
+  });
+
+  it('plays any number of held cards before the move and keeps each private result for that turn', () => {
+    const game = started();
+    game.hands.white = ['fortify', 'recon', 'fortify'];
+    expect(Object.keys(game.view('white').targets).sort()).toEqual(['fortify', 'recon']);
+    expect(() => game.act('white', { type: 'power', id: 'fortify', target: '0,0' })).toThrow();
+    game.act('white', { type: 'power', id: 'fortify', target: '6,4' });
+    game.act('white', { type: 'power', id: 'recon' });
+    expect(game.hands.white).toEqual(['fortify']);
+    expect(game.view('white').notice).toBe('Fortify activated. Reconnaissance activated.');
+    expect(game.view('black').notice).toBe('');
+    game.act('white', { type: 'move', from: [6, 3], to: [4, 3] });
+    expect(game.view('white')).toMatchObject({ hand: ['fortify'], targets: {} });
   });
 
   it('lets a bishop capture one square straight with Detour, then consumes the ability', () => {
@@ -207,7 +239,7 @@ describe('multiplayer match', () => {
     expect(game.view('white').options['4,4']).not.toContainEqual([4, 5]);
     game.phase = 'choice';
     game.offered = ['detour'];
-    game.act('white', { type: 'power', id: 'detour', target: '4,4' });
+    pickAndPlay(game, 'white', 'detour', '4,4');
     expect(game.view('white').options['4,4']).toContainEqual([4, 5]);
     expect(game.view('white').options['4,4']).not.toContainEqual([2, 4]);
     const [event] = game.act('white', { type: 'move', from: [4, 4], to: [4, 5] });
@@ -225,7 +257,7 @@ describe('multiplayer match', () => {
     game.banned = ['radar', 'watch'];
     game.phase = 'choice';
     game.offered = ['bank-shot', 'expand'];
-    game.act('white', { type: 'power', id: 'bank-shot', target: '4,2' });
+    pickAndPlay(game, 'white', 'bank-shot', '4,2');
     const restored = Match.fromSnapshot(JSON.parse(JSON.stringify(game.toSnapshot())));
     expect(restored.view('white').options['4,2']).toContainEqual([0, 2]);
     const [event] = restored.act('white', { type: 'move', from: [4, 2], to: [0, 2] });
@@ -254,9 +286,9 @@ describe('multiplayer match', () => {
     expect(afterOffer.view('black')).not.toHaveProperty('rewarded');
 
     const id = white.offered[0];
-    afterOffer.act('white', { type: 'power', id, target: white.targets[id][0]?.value });
+    afterOffer.act('white', { type: 'pick', id });
     const afterChoice = Match.fromSnapshot(afterOffer.toSnapshot());
-    expect(afterChoice.view('white')).toMatchObject({ phase: 'playing', movesUntilPerk: 8, offered: [] });
+    expect(afterChoice.view('white')).toMatchObject({ phase: 'playing', movesUntilPerk: 8, offered: [], hand: [id] });
     expect(afterChoice.view('black').movesUntilPerk).toBe(1);
   });
 
@@ -277,16 +309,16 @@ describe('multiplayer match', () => {
       counts: { white: 6, black: 6 },
       rewarded: { white: 6, black: 0 },
     });
-    game.act('white', { type: 'power', id: 'recon' });
+    game.act('white', { type: 'pick', id: 'recon' });
     const restored = Match.fromSnapshot(JSON.parse(JSON.stringify(game.toSnapshot())));
     const events = restored.act('white', { type: 'move', from: [6, 4], to: [4, 4] });
     expect(events.at(-2)).toEqual({ type: 'pool-reset', sequence: 1 });
     expect(events.at(-1)).toEqual({ type: 'offer', side: 'black', powers: ['expand', expect.any(String)] });
     expect(new Set(restored.offered).size).toBe(2);
-    expect(restored.view('white')).toMatchObject({ pendingResets: 1, offered: [] });
+    expect(restored.view('white')).toMatchObject({ pendingResets: 1, offered: [], hand: ['recon'] });
     expect(restored.view('black').pendingResets).toBe(1);
-    expect(() => restored.act('black', { type: 'power', id: 'radar' })).toThrow('That action is not available.');
-    restored.act('black', { type: 'power', id: 'expand' });
+    expect(() => restored.act('black', { type: 'pick', id: 'radar' })).toThrow('That action is not available.');
+    pickAndPlay(restored, 'black', 'expand');
     expect(restored.board).toHaveLength(10);
     const again = Match.fromSnapshot(restored.toSnapshot());
     expect(again.view('white').pendingResets).toBe(1);
@@ -311,6 +343,7 @@ describe('multiplayer match', () => {
     for (const id of game.offered) {
       const resumed = Match.fromSnapshot(game.toSnapshot());
       expect(resumed.offered).toEqual(game.offered);
+      resumed.act('black', { type: 'pick', id });
       expect(resumed.view('black').targets[id]).toEqual([{ value: '0,0', square: [0, 0] }]);
       expect(() => resumed.act('black', { type: 'power', id, target: '7,7' })).toThrow();
       resumed.act('black', { type: 'power', id, target: '0,0' });
@@ -331,12 +364,12 @@ describe('multiplayer match', () => {
     game.board[7][1] = { type: 'queen', side: 'white' };
     game.board[0][0] = { type: 'king', side: 'black' };
     game.act('white', { type: 'move', from: [7, 1], to: [6, 1] });
-    game.act('black', { type: 'power', id: 'king-sentry', target: '0,0' });
+    pickAndPlay(game, 'black', 'king-sentry', '0,0');
     game.act('black', { type: 'move', from: [0, 0], to: [1, 0] });
     const restored = Match.fromSnapshot(game.toSnapshot());
     expect(restored.view('white')).toMatchObject({ phase: 'choice', pendingResets: 2 });
     expect(restored.view('black')).toMatchObject({ offered: [], pendingResets: 1 });
-    restored.act('white', { type: 'power', id: 'fortify', target: '6,1' });
+    restored.act('white', { type: 'pick', id: 'fortify' });
     expect(restored.view('white').pendingResets).toBe(0);
     expect(restored.view('black').pendingResets).toBe(1);
   });
@@ -355,7 +388,7 @@ describe('multiplayer match', () => {
     expect(view.offered).toHaveLength(2);
     expect(view.offered.some(id => ['sub', 'recon', 'expand'].includes(id))).toBe(false);
     const id = view.offered[0];
-    game.act('black', { type: 'power', id, target: view.targets[id][0]?.value });
+    game.act('black', { type: 'pick', id });
     expect(game.toSnapshot().usedPowers).toEqual([id]);
   });
 
@@ -595,7 +628,7 @@ describe('multiplayer match', () => {
     game.act('black', { type: 'move', from: [1, 3], to: [3, 3] });
     game.phase = 'choice';
     game.offered = ['expand'];
-    game.act('white', { type: 'power', id: 'expand' });
+    pickAndPlay(game, 'white', 'expand');
     const snapshot = JSON.parse(JSON.stringify(game.toSnapshot()));
     const gameAfterReload = Match.fromSnapshot(snapshot);
     const options = gameAfterReload.view('white').options;

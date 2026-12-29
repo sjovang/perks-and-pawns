@@ -35,12 +35,13 @@ export type MoveLogEntry = {
   promotion?: Promotion; castled?: boolean;
   captureSquare?: string; capturedType?: NonNullable<MoveEvent['capture']>['type'];
 };
-export type PowerLogEntry = { side: Side; power: PowerId; afterMove: number };
+/** A perk entry in the game log. Picks never name the card, even to the player who picked it; only plays do. */
+export type PowerLogEntry = { side: Side; afterMove: number } & ({ type: 'pick' } | { type: 'play'; power: PowerId });
 /** After a rated game, `rating` is the rating that game produced. */
 export type SeatPlayer = { username: string; avatar: PieceType; rating: number };
 type Rematch = { status: 'offered' | 'declined'; by: Side } | { status: 'accepted'; id: string };
 export type PlayerView = MatchView & {
-  host: boolean; joined: boolean; online: boolean; moves: MoveLogEntry[]; powerUses: PowerLogEntry[];
+  host: boolean; joined: boolean; online: boolean; moves: MoveLogEntry[]; powerLog: PowerLogEntry[];
   opponentReaction: Reaction | null;
   players: Partial<Record<Side, SeatPlayer>>;
   /** Whether the game counts, or counted, for both players' ratings. */
@@ -72,22 +73,29 @@ export type ProfileResponse = {
   username: string | null; avatar: PieceType; rating: number; record?: PlayerRecord; active?: ActiveGame[]; moreActive?: boolean; games: FinishedGame[]; next: string | null;
 };
 
-type HistoryEvent = Extract<MatchEvent, { type: 'setup' | 'move' | 'power' }>;
+type HistoryEvent = Extract<MatchEvent, { type: 'setup' | 'move' | 'pick' | 'power' }>;
+const historyTypes = `('setup', 'move', 'pick', 'power')`;
 const pregame = (phase: MatchSnapshot['phase']) => phase === 'setup' || phase === 'ban';
 
 function restore(snapshot: MatchSnapshot, history: HistoryEvent[]) {
-  const used = snapshot.usedPowers ?? history.flatMap(event => event.type === 'power' ? [event.power] : []);
+  // Cards are spent when picked; games from before hands spent them when played.
+  const spent = history.some(event => event.type === 'pick') ? 'pick' : 'power';
+  const used = snapshot.usedPowers ?? history.flatMap(event => event.type === spent ? [event.power] : []);
   return Match.fromSnapshot(snapshot, used, history);
 }
 
 function gameLog(events: HistoryEvent[], side: Side, legacyPieces?: ReturnType<typeof recoverMovePieces>) {
   const moves: MoveLogEntry[] = [];
-  const powerUses: PowerLogEntry[] = [];
+  const powerLog: PowerLogEntry[] = [];
   let boardSize = INITIAL_BOARD_SIZE;
   for (const event of events) {
     if (event.type === 'setup') continue;
+    if (event.type === 'pick') {
+      powerLog.push({ type: 'pick', side: event.side, afterMove: moves.length });
+      continue;
+    }
     if (event.type === 'power') {
-      powerUses.push({ side: event.side, power: event.power, afterMove: moves.length });
+      powerLog.push({ type: 'play', side: event.side, power: event.power, afterMove: moves.length });
       if (event.power === 'expand') boardSize += 2;
       continue;
     }
@@ -107,7 +115,7 @@ function gameLog(events: HistoryEvent[], side: Side, legacyPieces?: ReturnType<t
       ...(captured ? { captureSquare: squareName(boardSize, ...captured.square), capturedType: captured.type } : {}),
     });
   }
-  return { moves, powerUses };
+  return { moves, powerLog };
 }
 
 export class GameStore {
@@ -359,7 +367,7 @@ export class GameStore {
                 SELECT e.payload FROM game_events e
                 WHERE e.game_id = g.id AND s.last_seen_at >= now() - $3::interval
                   AND (g.status = 'finished' OR g.last_activity_at >= now() - $3::interval)
-                  AND e.type IN ('setup', 'move', 'power')
+                  AND e.type IN ${historyTypes}
                 ORDER BY e.seq
               ) AS history,
               -- A rated game's history names its players even after their seat credentials expire.
@@ -473,7 +481,7 @@ export class GameStore {
         if (moved.rowCount) await this.syncPlayers(client, id);
       }
       const history = !saved.history || !saved.usedPowers ? (await client.query<{ payload: HistoryEvent }>(
-        `SELECT payload FROM game_events WHERE game_id = $1 AND type IN ('setup', 'move', 'power') ORDER BY seq`,
+        `SELECT payload FROM game_events WHERE game_id = $1 AND type IN ${historyTypes} ORDER BY seq`,
         [id],
       )).rows.map(event => event.payload) : [];
       const match = restore(saved, history);

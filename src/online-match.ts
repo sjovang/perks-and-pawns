@@ -1,5 +1,5 @@
 import { boardBorder, chess960BackRank, chess960BackRanks, type Piece, type Variant, hiddenAttacks, hiddenAttackTargets, hiddenThreats, inCheck, initialBoard, legalMoves, moveOptions, other, visibleSquares, type Board, type MoveInput, type Promotion, type Side, type Square } from './game';
-import { applyPower, boardTargets, isPowerDue, matchPowerIds, powerOfferPool, sample, squareName, type CapturedPawn, type PowerId, type PowerState } from './powerups';
+import { applyPower, boardTargets, canPlayPower, isPowerDue, matchPowerIds, powerOfferPool, sample, squareName, type CapturedPawn, type PowerId, type PowerState } from './powerups';
 import { adjudicate, canOfferDraw, playMove, positionKey, recordPower, resignation, startHistory, type DrawHistory, type Result } from './rules';
 import { estimateInitiative } from './initiative';
 
@@ -17,6 +17,9 @@ export type MatchEvent =
   | { type: 'ban'; side: Side; power: PowerId }
   | { type: 'offer'; side: Side; powers: PowerId[] }
   | { type: 'pool-reset'; sequence: number }
+  /** A card taken into a hand. It stays secret from the opponent until a later `power` event plays it. */
+  | { type: 'pick'; side: Side; power: PowerId; offered: PowerId[] }
+  /** A card played. Events from before hands existed also carry the `offered` pair they were chosen from. */
   | { type: 'power'; side: Side; power: PowerId; offered?: PowerId[]; target?: string; message: string }
   | { type: 'draw-offer'; side: Side }
   | { type: 'draw-response'; side: Side; accept: boolean }
@@ -28,6 +31,7 @@ export type MatchSnapshot = {
   board: Board; turn: Side; phase: Phase; interval: number; variant?: Variant; captured: CapturedPawn[]; reveal: string[];
   fogOfWar?: boolean; initiativeEnabled?: boolean;
   banned: PowerId[]; draft: PowerId[]; offered: PowerId[];
+  hands?: Record<Side, PowerId[]>;
   usedPowers?: PowerId[];
   history?: DrawHistory;
   resets?: number; seenResets?: Record<Side, number>;
@@ -39,6 +43,7 @@ export type MatchSnapshot = {
 export type MatchAction =
   | { type: 'setup'; interval: number; fogOfWar?: boolean; initiativeEnabled?: boolean; variant?: Variant }
   | { type: 'ban'; id: PowerId }
+  | { type: 'pick'; id: PowerId }
   | { type: 'power'; id: PowerId; target?: string }
   | ({ type: 'move' } & MoveInput)
   | { type: 'concede' }
@@ -58,6 +63,8 @@ export class Match {
   banned: PowerId[] = [];
   draft: PowerId[] = [];
   offered: PowerId[] = [];
+  /** Picked cards waiting to be played, in pick order. A card can appear twice after the pool resets. */
+  hands: Record<Side, PowerId[]> = { white: [], black: [] };
   counts: Record<Side, number> = { white: 0, black: 0 };
   rewarded: Record<Side, number> = { white: 0, black: 0 };
   notice = '';
@@ -80,6 +87,7 @@ export class Match {
       board: copy.board, turn: copy.turn, phase: copy.phase, interval: copy.interval, variant: copy.variant ?? 'standard', captured: copy.captured,
       fogOfWar: copy.fogOfWar ?? true, initiativeEnabled: copy.initiativeEnabled ?? true,
       reveal: new Set(copy.reveal), banned: copy.banned, draft: copy.draft, offered: copy.offered,
+      hands: copy.hands ?? { white: [], black: [] },
       usedPowers: copy.usedPowers ?? [...new Set(powerHistory)],
       resets: copy.resets ?? 0, seenResets: copy.seenResets ?? { white: 0, black: 0 },
       drawOffer: copy.drawOffer && canOfferDraw(copy.counts[copy.drawOffer], copy.rewarded[copy.drawOffer], copy.interval)
@@ -104,6 +112,7 @@ export class Match {
       version: SNAPSHOT_VERSION, board: this.board, turn: this.turn, phase: this.phase, interval: this.interval, variant: this.variant,
       fogOfWar: this.fogOfWar, initiativeEnabled: this.initiativeEnabled,
       captured: this.captured, reveal: [...this.reveal], banned: this.banned, draft: this.draft, offered: this.offered,
+      hands: this.hands,
       usedPowers: this.usedPowers,
       history: this.history, resets: this.resets, seenResets: this.seenResets,
       drawOffer: this.drawOffer,
@@ -204,24 +213,32 @@ export class Match {
       this.events.push({ type: 'draw-offer', side });
       return;
     }
-    if (action.type === 'power' && this.phase === 'choice' && this.offered.includes(action.id) && !this.banned.includes(action.id)) {
-      const result = applyPower(this.powerState(), side, action.id, action.target);
+    if (action.type === 'pick' && this.phase === 'choice' && this.offered.includes(action.id) && !this.banned.includes(action.id)) {
+      // Picking spends the card from the shared pool; playing it later only changes the board.
       this.seenResets[side] = this.resets;
-      recordPower(this.history, action.id);
       this.usedPowers.push(action.id);
+      this.hands[side].push(action.id);
+      this.events.push({ type: 'pick', side, power: action.id, offered: [...this.offered] });
+      this.offered = [];
+      this.phase = 'playing';
+      return;
+    }
+    if (action.type === 'power' && this.phase === 'playing' && this.hands[side].includes(action.id)) {
+      const result = applyPower(this.powerState(), side, action.id, action.target);
+      recordPower(this.history, action.id);
+      this.hands[side].splice(this.hands[side].indexOf(action.id), 1);
       this.board = result.board;
       this.captured = result.captured;
       this.reveal = result.reveal;
-      this.notice = result.message;
+      // Keep earlier private results from this turn, such as a Radar count, when another card follows.
+      this.notice = this.noticeSide === side && this.notice ? `${this.notice} ${result.message}` : result.message;
       this.noticeSide = side;
       this.lastMove = [];
       if (action.id === 'expand' && this.captureGlimpse) {
         const [row, col] = this.captureGlimpse;
         this.captureGlimpse = [row + 1, col + 1];
       }
-      this.events.push({ type: 'power', side, power: action.id, offered: this.offered, ...(action.target === undefined ? {} : { target: String(action.target) }), message: result.message });
-      this.offered = [];
-      this.phase = 'playing';
+      this.events.push({ type: 'power', side, power: action.id, ...(action.target === undefined ? {} : { target: String(action.target) }), message: result.message });
       return;
     }
     if (action.type === 'move' && this.phase === 'playing') {
@@ -271,15 +288,20 @@ export class Match {
     }));
     const options: Record<string, Square[]> = {};
     const mustRespond = this.drawOffer !== null && this.drawOffer !== side;
-    if (!mustRespond && this.phase === 'playing' && this.turn === side) {
+    const mayPlay = !mustRespond && this.phase === 'playing' && this.turn === side;
+    if (mayPlay) {
       this.board.forEach((rank, r) => rank.forEach((piece, c) => {
         if (piece?.side !== side) return;
         const legal = legalMoves(this.board, r, c);
         if (legal.length) options[`${r},${c}`] = this.fogOfWar ? moveOptions(this.board, r, c, extra) : legal;
       }));
     }
-    const targets = this.phase === 'choice' && this.turn === side
-      ? Object.fromEntries(this.offered.map(id => [id, boardTargets(id, this.powerState(), side)])) : {};
+    const hand = this.hands[side];
+    // Only cards that can be played right now get an entry; untargeted cards get an empty list.
+    const targets = mayPlay
+      ? Object.fromEntries([...new Set(hand)].filter(id => canPlayPower(this.powerState(), side, id))
+        .map(id => [id, boardTargets(id, this.powerState(), side)]))
+      : {};
     const count = this.counts[side];
     // The offer records the reward before the player chooses a perk.
     const hasChoice = this.phase === 'choice' && this.turn === side;
@@ -293,6 +315,7 @@ export class Match {
       pendingResets: this.resets - this.seenResets[side],
       banned: this.banned, draft: this.draft,
       offered: this.turn === side && this.phase === 'choice' ? this.offered : [],
+      hand: [...hand], opponentHandSize: this.hands[other(side)].length,
       visible: [...visible], captureGlimpse,
       threatened: this.fogOfWar ? [...hiddenThreats(this.board, side, extra)] : [],
       attacking: this.fogOfWar ? [...hiddenAttacks(this.board, side, extra)] : [],

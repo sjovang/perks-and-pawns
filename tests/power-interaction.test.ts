@@ -4,7 +4,7 @@ import { previewPowerArea, radarOptions, reconcilePowerStage } from '../src/powe
 import { applyPower, boardTargets } from '../src/powerups';
 
 type StageView = Parameters<typeof reconcilePowerStage>[2];
-const setup: StageView = { phase: 'setup', host: true, joined: true, side: 'white', turn: 'white', moves: [], banned: [] };
+const setup: StageView = { phase: 'setup', host: true, joined: true, side: 'white', turn: 'white', moves: [], banned: [], powerLog: [] };
 
 describe('required power stages', () => {
   it('preserves a deferred ban, including selection and error, on a presence refresh', () => {
@@ -39,6 +39,18 @@ describe('required power stages', () => {
     const later: StageView = { ...offer, moves: [{ side: 'black', from: null, to: null }] };
     expect(reconcilePowerStage(stage, 'room', later)).toMatchObject({ kind: 'choice', mode: 'dialog' });
     expect(reconcilePowerStage(stage, 'another-room', offer)).toMatchObject({ kind: 'choice', mode: 'dialog' });
+  });
+
+  it('keeps a card being played across polls and starts a fresh hand after each play or move', () => {
+    const turn: StageView = { ...setup, phase: 'playing' };
+    expect(reconcilePowerStage(null, 'room', { ...turn, turn: 'black' })).toBeNull();
+    const stage = reconcilePowerStage(null, 'room', turn)!;
+    expect(stage).toMatchObject({ kind: 'play', mode: 'hand' });
+    stage.mode = 'target';
+    expect(reconcilePowerStage(stage, 'room', turn)).toBe(stage);
+    const played: StageView = { ...turn, powerLog: [{ type: 'play', side: 'white', power: 'recon', afterMove: 0 }] };
+    expect(reconcilePowerStage(stage, 'room', played)).toMatchObject({ kind: 'play', mode: 'hand' });
+    expect(reconcilePowerStage(stage, 'room', played)).not.toBe(stage);
   });
 });
 

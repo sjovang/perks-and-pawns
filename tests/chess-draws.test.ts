@@ -97,7 +97,7 @@ it.each([4, 6, 8, 10])('unlocks agreement only after the third choice per player
   expect(game.phase).toBe('choice');
   expect(() => game.act('white', { type: 'offer-draw' })).toThrow();
   const id = game.offered[0];
-  game.act('white', { type: 'power', id, target: game.view('white').targets[id][0]?.value });
+  game.act('white', { type: 'pick', id });
   expect(game.view('white').canOfferDraw).toBe(true);
   game.act('white', { type: 'offer-draw' });
   const restored = Match.fromSnapshot(game.toSnapshot());
@@ -149,6 +149,20 @@ it('compares effective castling rights and only legal en passant captures', () =
   expect(positionKey(game)).not.toBe(available);
 });
 
+it('treats held cards as part of the repeated position, ignoring their order', () => {
+  const game = playing();
+  const initial = positionKey(game);
+  game.hands.white = ['recon', 'fortify'];
+  const holding = positionKey(game);
+  expect(holding).not.toBe(initial);
+  game.hands.white = ['fortify', 'recon'];
+  expect(positionKey(game)).toBe(holding);
+  game.hands = { white: [], black: ['recon', 'fortify'] };
+  expect(positionKey(game)).not.toBe(holding);
+  game.hands.black = [];
+  expect(positionKey(game)).toBe(initial);
+});
+
 it('ignores private visibility and offer timing but compares live effects, reserves and expiry', () => {
   const game = playing();
   game.banned = ['expand', 'detour'];
@@ -195,6 +209,7 @@ it('persists a pending clock reset across a power and reconnect without recordin
   snapshot.board[3][0] = { side: 'white', type: 'pawn' };
   snapshot.history = { ...startHistory(snapshot), halfmoves: 99 };
   const game = Match.fromSnapshot(snapshot);
+  game.act('white', { type: 'pick', id: 'field-promotion' });
   game.act('white', { type: 'power', id: 'field-promotion', target: '3,0' });
   expect(game.toSnapshot().history?.positions).toEqual(snapshot.history.positions);
   const restored = Match.fromSnapshot(game.toSnapshot());
@@ -257,6 +272,7 @@ describe('50 moves by each player without a pawn move or capture', () => {
       const side = game.turn;
       if (game.phase === 'choice') {
         const id = game.offered[0];
+        game.act(side, { type: 'pick', id });
         game.act(side, { type: 'power', id, target: game.view(side).targets[id][0]?.value });
       }
       const path = paths[side], index = game.counts[side] % path.length;

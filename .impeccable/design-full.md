@@ -56,6 +56,7 @@ Use variable Oxanium for the game interface. Reserve DM Mono for coordinates, mo
 
 - Use `.text-button` for secondary actions and `.power-confirm` for primary actions. Close buttons in native dialogs use labeled, decorative SVGs and the standalone hit size.
 - Perk cards use a raised surface, a thin control border, and art above the title and description. Selected cards use a warmer border, a selected surface, and a visible state label in the ban draft; unavailable cards dim their art.
+- Your hand sits under the player cards as compact chips (art strip, name, state) that open the full card on hover or focus. Playable chips use the accent border; the card being played uses the selected treatment. The opponent's hand appears only as a short fan of face-down card backs (`cardBack()` in `src/power-card.ts`) and a count in their player card, and the same back marks picks in the game log. A newly picked card deals in with a short stepped motion, skipped for reduced motion.
 - The lobby shows a static board (`src/showcase.ts`) built from the real sprites, fog, and threat helpers so it matches live play, followed by a scroll-snap carousel of the power-up cards. Piece art lives in `src/piece-art.ts` and card markup in `src/power-card.ts`.
 - The first keyboard stop is a skip link to the main landmark. Keep focus visible when navigating with the keyboard.
 - Profile tables retain row and column headers at every width. At 520px and below, the columns share the available space and cell content wraps rather than requiring horizontal page scrolling.

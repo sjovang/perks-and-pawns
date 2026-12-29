@@ -207,6 +207,44 @@ h2, p { margin: 0; }
 .perk-timing:focus-visible { outline: var(--focus-width) solid currentColor; outline-offset: -2px; }
 .perk-timing > svg { width: 16px; height: 16px; }
 .perk-count { font: 500 13px/1 var(--mono); }
+/* The opponent's hand: a short fan of face-down cards and how many they hold. */
+.hand-backs { display: flex; align-self: stretch; align-items: center; flex: none; gap: 5px; padding-inline: 2px; }
+.hand-backs[hidden] { display: none; }
+.hand-backs-fan { display: flex; }
+.card-back { display: block; flex: none; width: 15px; height: 21px; }
+.hand-backs-fan .card-back + .card-back { margin-left: -8px; }
+.hand-backs-fan .card-back:last-child.is-dealt { animation: card-deal 240ms steps(4, end) both; }
+.hand-backs-count { font: 500 13px/1 var(--mono); }
+@keyframes card-deal {
+  from { transform: translateY(-9px); opacity: 0; }
+}
+
+/* Your hand, under the seats: compact face-up cards that open their full face on hover or focus. */
+.hand { margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.hand[hidden], .hand-cards[hidden] { display: none; }
+.hand-head { display: contents; }
+.hand h2 { flex: none; color: var(--warm-ink); font-size: 14px; }
+#hand-hint { flex: 1 1 14rem; order: 2; color: var(--muted); font-size: 13px; line-height: 1.4; }
+#hand-hint:empty { display: none; }
+.hand-cards { flex: 0 1 auto; min-width: 0; display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; overflow-x: auto; scrollbar-color: var(--line-bright) var(--surface); }
+.hand-cards > li { flex: none; }
+.hand-cards > li.is-dealt { animation: card-deal 240ms steps(4, end) both; }
+.hand-card { min-height: var(--hit-size); padding: 4px 12px 4px 4px; display: flex; align-items: center; gap: 8px; text-align: left; white-space: nowrap; background: var(--surface-raised); border: 1px solid var(--line-control); -webkit-tap-highlight-color: #ffcfad33; }
+.hand-card-art { display: block; flex: none; width: 48px; height: 24px; background: #29232e; border: 1px solid #917575; }
+.hand-card-label { display: grid; }
+.hand-card strong { color: var(--warm-ink); font-size: 14px; line-height: 1.2; }
+.hand-card-state { color: var(--perk-ink); font-size: 12px; line-height: 1.2; }
+.hand-card-state:empty { display: none; }
+.hand-card:not([aria-disabled="true"]) { border-color: var(--accent); }
+.hand-card:not([aria-disabled="true"], [aria-pressed="true"]):hover { background: #5b444c; border-color: var(--focus-ring); }
+.hand-card[aria-disabled="true"] { cursor: default; }
+.hand-card.is-blocked .hand-card-art { opacity: .5; }
+.hand-card.is-blocked strong { color: var(--perk-ink); }
+.hand-card[aria-pressed="true"] { background: var(--surface-selected); border-color: var(--warm-ink); box-shadow: inset 0 0 0 1px var(--warm-ink); }
+.hand-cards .hand-card:focus-visible { outline-offset: -1px; }
+@media (prefers-reduced-motion: reduce) {
+  .hand-cards > li.is-dealt, .hand-backs-fan .card-back.is-dealt { animation: none; }
+}
 
 .power-resume, .power-target-prompt, .power-activation { margin-top: 20px; padding: 12px 14px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; background: var(--surface-raised); border: 1px solid var(--line-bright); }
 .power-resume[hidden], .power-target-prompt[hidden], .power-activation[hidden], .power-quadrants[hidden] { display: none; }
@@ -217,6 +255,7 @@ h2, p { margin: 0; }
 .power-target-copy p[role="status"]:empty { margin: 0; }
 .power-target-copy #power-target-error:not(:empty), .power-target-copy .power-inline-error:not(:empty) { color: var(--error-ink); margin-top: 8px; }
 .power-target-back { border: 1px solid var(--line-bright); }
+.power-target-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--action-gap); }
 .power-quadrants { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
 .power-quadrants button { min-height: var(--hit-size); padding: 5px 9px; background: var(--surface); border: 1px solid var(--line-bright); text-align: left; }
 .power-quadrants strong, .power-quadrants span { display: block; font-size: 13px; }
@@ -431,6 +470,9 @@ h2, p { margin: 0; }
 .move-log td { font: 13px var(--mono); overflow-wrap: anywhere; }
 .move-log .hidden-move { color: var(--muted); font: 14px var(--sans); }
 .move-log .power-log-entry { color: var(--accent); font: 14px var(--sans); }
+.move-log .power-log-pick { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.power-log-pick .card-back { width: 10px; height: 14px; }
+.move-log .power-log-effect { margin-top: 2px; color: var(--perk-ink); font: 13px/1.35 var(--sans); }
 .power-log-entry + * { margin-top: 4px; }
 .power-log-entry > button { padding: 0; border: 0; background: none; font: inherit; text-align: left; cursor: help; }
 .power-log-entry > button:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
@@ -593,8 +635,8 @@ button.power-card:not(:disabled, [aria-disabled="true"], [aria-pressed="true"]):
 .power-confirm { min-height: var(--hit-size); padding: 0 18px; border: 1px solid var(--accent); background: var(--accent); color: var(--surface); font-weight: 700; }
 .power-confirm:hover { background: var(--accent-bright); }
 #create-game:disabled, #retry-room:disabled { cursor: wait; opacity: .72; }
-:is(.power-dialog, .power-activation) .power-confirm:is(:disabled, [aria-disabled="true"]) { border-color: var(--line-option); background: var(--surface-raised); color: var(--warm-ink); cursor: not-allowed; }
-:is(.power-dialog, .power-activation) .power-confirm[aria-disabled="true"]:not(:disabled) { cursor: wait; }
+:is(.power-dialog, .power-activation, .power-target-prompt) .power-confirm:is(:disabled, [aria-disabled="true"]) { border-color: var(--line-option); background: var(--surface-raised); color: var(--warm-ink); cursor: not-allowed; }
+:is(.power-dialog, .power-activation, .power-target-prompt) .power-confirm[aria-disabled="true"]:not(:disabled) { cursor: wait; }
 
 @media (min-width: 761px) and (max-height: 899px) {
   main { padding-top: 16px; }
@@ -603,6 +645,11 @@ button.power-card:not(:disabled, [aria-disabled="true"], [aria-pressed="true"]):
     max-width: max(18rem, calc(100% - 7.5rem));
     margin-inline: auto;
   }
+}
+/* Make room for the hand above the board. The room status repeats the hint, so it stays only for screen readers. */
+@media (min-width: 761px) and (max-height: 979px) {
+  .game[data-joined="true"]:has(#hand:not([hidden])) { max-width: max(18rem, calc(100svh - 19rem)); }
+  .hand:has(.hand-card) #hand-hint { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 }
 
 @media (max-width: 520px) {
@@ -622,7 +669,7 @@ button.power-card:not(:disabled, [aria-disabled="true"], [aria-pressed="true"]):
   .player { padding-inline: 8px; gap: 7px; }
   .power-resume, .power-target-prompt { margin-top: 14px; }
   .power-target-prompt { align-items: start; }
-  .power-target-back, .power-resume button, .power-activation button { padding-inline: 8px; }
+  .power-target-back, .power-resume button, .power-activation button, #power-play { padding-inline: 8px; }
 }
 @media (max-width: 430px) {
   .promotion-choices { grid-template-columns: repeat(2, 1fr); }

@@ -3,7 +3,7 @@ import '@fontsource/dm-mono/latin-500.css';
 import '../styles.css';
 import { boardBorder, completesPromotion, INITIAL_BOARD_SIZE, pawnStartRow, promotions, type Board, type MoveInput, type Piece, type Side, type Square } from './game';
 import { isAreaPower, previewPowerArea, radarOptions, reconcilePowerStage, type BoardPowerTarget, type PowerStage } from './power-interaction';
-import { powerDetails, squareFile, squareName, squareRank, type PowerId } from './powerups';
+import { isUntargetedPower, powerDetails, squareFile, squareName, squareRank, type PowerId } from './powerups';
 import type { MatchAction } from './online-match';
 import type { ActionResult, ConfirmedMove, GameStore, PlayerView as RoomView, RoomAction, SeatPlayer } from '../server/store';
 import { isReactionEmoji, REACTIONS, REACTION_COOLDOWN_MS, type Reaction, type ReactionEmoji } from './reactions';
@@ -11,7 +11,7 @@ import { reactionIcon } from './reaction-icon';
 import { canAnimateLanding, matchFeedback, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
 import { GameSound } from './game-sound';
 import { sprite } from './piece-art';
-import { renderPowerCard } from './power-card';
+import { cardBack, renderPowerCard } from './power-card';
 import { renderShowcase } from './showcase';
 import { initAccount } from './account';
 import { initProfile, seatKey } from './profile';
@@ -102,6 +102,10 @@ const powerResumeButton = element<HTMLButtonElement>('#power-resume-button');
 const powerQuadrants = element<HTMLDivElement>('#power-quadrants');
 const powerActivation = element<HTMLDivElement>('#power-activation');
 const powerActivate = element<HTMLButtonElement>('#power-activate');
+const powerPlay = element<HTMLButtonElement>('#power-play');
+const handTray = element<HTMLElement>('#hand');
+const handCards = element<HTMLUListElement>('#hand-cards');
+const handHint = element<HTMLElement>('#hand-hint');
 let board: Board;
 let turn: Side;
 let selected: Square | null;
@@ -114,6 +118,8 @@ let draft: PowerId[];
 let offered: PowerId[];
 let interval = 6;
 let pendingPower: PowerId | null;
+/** The hand position of the card being played, so duplicate cards highlight only the one chosen. */
+let pendingHandIndex: number | null = null;
 let targetChoices: BoardPowerTarget[];
 let targetHints = new Set<string>();
 let selectedPowerTarget: string | null = null;
@@ -176,8 +182,9 @@ function renderPowerChoice(stage: PowerStage) {
   powerReview.hidden = banning;
   powerCards.dataset.kind = stage.kind;
   powerCards.replaceChildren();
-  setPowerHeading(banning ? `${banned.length === 0 ? 'White' : 'Black'}: ban a power` : `${turn === 'white' ? 'White' : 'Black'}: choose a power`,
-    banning ? 'Compare the five powers, then confirm one to remove from this game.' : 'Choose one power to use before making your regular move.');
+  setPowerHeading(banning ? `${banned.length === 0 ? 'White' : 'Black'}: ban a power` : `${turn === 'white' ? 'White' : 'Black'}: pick a perk`,
+    banning ? 'Compare the five powers, then confirm one to remove from this game.'
+      : 'Add one card to your hand. Your opponent sees only that you picked a perk, until you play it.');
   setText(element('#power-reset'), banning || !remote ? '' : resetNotice(remote));
   for (const id of banning ? draft : offered) {
     const button = document.createElement('button');
@@ -201,11 +208,7 @@ function renderPowerChoice(stage: PowerStage) {
         stage.ban = id;
         stage.error = '';
         updatePowerControls();
-      } else {
-        const choices = remote?.targets[id] ?? [];
-        if (choices.length) beginPowerTarget(id, choices);
-        else void submitPowerAction({ type: 'power', id });
-      }
+      } else void submitPowerAction({ type: 'pick', id });
     });
     powerCards.appendChild(button);
   }
@@ -220,11 +223,13 @@ function updatePowerControls() {
   const stage = powerStage;
   const pending = stage?.pending ?? false;
   const targeting = stage?.mode === 'target';
+  const untargeted = targeting && pendingPower !== null && isUntargetedPower(pendingPower);
   const previewing = targeting && isAreaPower(pendingPower);
   const error = stage?.error ?? '';
   powerResume.hidden = stage?.mode !== 'review';
   targetPrompt.hidden = !targeting;
   powerActivation.hidden = !previewing;
+  powerPlay.hidden = !untargeted;
   for (const option of [...intervalOptions, ...fogOptions, ...initiativeOptions, ...variantOptions]) option.disabled = pending;
   setupStart.textContent = pending && stage?.kind === 'setup' ? 'Saving settings…' : 'Save settings';
   setPowerButtonPending(setupStart, pending);
@@ -246,14 +251,19 @@ function updatePowerControls() {
       setPowerButtonPending(button, pending);
     }
   }
+  if (untargeted && pendingPower) {
+    powerPlay.textContent = pending ? 'Activating…' : `Activate ${powerDetails(pendingPower).name}`;
+    setPowerButtonPending(powerPlay, pending);
+  }
   setPowerButtonPending(element<HTMLButtonElement>('#power-back'), pending);
   element<HTMLElement>('#power-error').textContent = targeting ? '' : error;
   element<HTMLElement>('#power-target-error').textContent = targeting && !previewing ? error : '';
   element<HTMLElement>('#power-activation-error').textContent = previewing ? error : '';
+  renderHand();
 }
 
 function openPowerChoice(returnTo?: PowerId) {
-  if (!powerStage || powerStage.kind === 'setup') return;
+  if (powerStage?.kind !== 'ban' && powerStage?.kind !== 'choice') return;
   powerStage.mode = 'dialog';
   updatePowerControls();
   if (!powerDialog.open) {
@@ -281,6 +291,7 @@ function reviewBoard() {
 
 function resetPowerTarget() {
   pendingPower = null;
+  pendingHandIndex = null;
   targetChoices = [];
   targetHints.clear();
   selectedPowerTarget = null;
@@ -293,12 +304,12 @@ function syncPowerPhase(next: PlayerView) {
   if (powerStage === previous) return false;
   if (powerDialog.open) powerDialog.close();
   resetPowerTarget();
-  if (powerStage && powerStage.kind !== 'setup') renderPowerChoice(powerStage);
+  if (powerStage?.kind === 'ban' || powerStage?.kind === 'choice') renderPowerChoice(powerStage);
   updatePowerControls();
   return !!powerStage;
 }
 
-async function submitPowerAction(action: Extract<MatchAction, { type: 'setup' | 'ban' | 'power' }>) {
+async function submitPowerAction(action: Extract<MatchAction, { type: 'setup' | 'ban' | 'pick' | 'power' }>) {
   const stage = powerStage;
   if (!stage || stage.pending || sending || !roomId) return;
   stage.pending = true;
@@ -312,7 +323,8 @@ async function submitPowerAction(action: Extract<MatchAction, { type: 'setup' | 
     stage.error = rejected ? {
       setup: 'Could not save these settings. Check your choices and try again.',
       ban: 'Could not confirm this ban. Try again or select another card.',
-      power: 'Could not activate this power. Try again or choose another card.',
+      pick: 'Could not pick this perk. Try again or choose the other card.',
+      power: 'Could not play this perk. Try again or go back to your hand.',
     }[action.type] : status === 401 || status === 404
       ? 'This game is no longer available from this seat.'
       : 'Could not reach the game. Check your connection and try again.';
@@ -341,18 +353,24 @@ const targetInstructions: Partial<Record<PowerId, string>> = {
   backstrike: 'Choose one of your highlighted pawns.',
 };
 
-function beginPowerTarget(id: PowerId, choices: BoardPowerTarget[]) {
-  if (!powerStage || !remote) return;
+/** Starts playing a card from your hand. Untargeted cards wait for an explicit Activate. */
+function beginPowerTarget(id: PowerId, choices: BoardPowerTarget[], handIndex: number) {
+  if (powerStage?.kind !== 'play' || powerStage.pending || !remote) return;
   powerStage.mode = 'target';
   powerStage.error = '';
   pendingPower = id;
+  pendingHandIndex = handIndex;
   phase = 'target';
+  selected = null;
+  possibleMoves = [];
   targetChoices = choices;
   targetHints = new Set(id === 'radar' ? [] : choices.map(({ square }) => square.join(',')));
   const power = powerDetails(id);
-  element<HTMLElement>('#power-target-name').textContent = power.name;
-  element<HTMLElement>('#power-target-instruction').textContent = 'piece' in power
-    ? `Choose a highlighted ${power.piece} to see your private preview.`
+  element<HTMLElement>('#power-target-name').textContent = `Play ${power.name}`;
+  element<HTMLElement>('#power-target-effect').textContent = power.description;
+  element<HTMLElement>('#power-target-instruction').textContent = isUntargetedPower(id)
+    ? 'No target needed. Activate it, or go back to your hand.'
+    : 'piece' in power ? `Choose a highlighted ${power.piece} to see your private preview.`
     : targetInstructions[id] ?? 'Choose a square on the board.';
   element<HTMLElement>('#power-target-selection').textContent = id === 'radar' ? 'Choose a quadrant to scan.' : 'Choose a square above.';
   powerQuadrants.hidden = id !== 'radar';
@@ -372,17 +390,29 @@ function beginPowerTarget(id: PowerId, choices: BoardPowerTarget[]) {
     }
   }
   updatePowerControls();
-  powerDialog.close();
   render();
-  if (id === 'radar') powerQuadrants.querySelector('button')?.focus();
+  if (isUntargetedPower(id)) powerPlay.focus();
+  else if (id === 'radar') powerQuadrants.querySelector('button')?.focus();
   else focusSquare(...choices[remote.side === 'black' ? choices.length - 1 : 0].square);
+}
+
+function returnToHand() {
+  if (powerStage?.kind !== 'play' || powerStage.mode !== 'target' || powerStage.pending) return;
+  const index = pendingHandIndex;
+  powerStage.mode = 'hand';
+  powerStage.error = '';
+  phase = 'playing';
+  resetPowerTarget();
+  updatePowerControls();
+  render();
+  handCards.querySelector<HTMLButtonElement>(`[data-index="${index}"]`)?.focus();
 }
 
 function choosePowerTarget(r: number, c: number) {
   if (powerStage?.mode !== 'target' || powerStage.pending || !pendingPower || pendingPower === 'radar') return;
   const choice = targetChoices.find(({ square }) => square[0] === r && square[1] === c);
   if (!choice) {
-    powerStage.error = 'This square cannot be used. Choose another or return to the cards.';
+    powerStage.error = 'This square can’t be used. Choose a highlighted one, or go back to your hand.';
     updatePowerControls();
     return;
   }
@@ -443,10 +473,14 @@ function roomStatus(view: PlayerView): [heading: string, detail: string] {
     }[result.reason]];
   }
   if (view.phase === 'choice') return ownTurn
-    ? [phase === 'target' ? 'Pick a target for your perk' : 'Choose a perk', view.checked ? 'Your king is in check. Perks come before your move.' : 'Use it before your regular move.']
-    : [`${opponent} is choosing a perk`, 'Their regular move comes next.'];
+    ? ['Pick a perk', view.checked ? 'Your king is in check. Pick a perk, then get your king to safety.' : 'It goes to your hand. Your opponent won’t see which.']
+    : [`${opponent} is picking a perk`, 'They can play perks from their hand before moving.'];
+  if (ownTurn && phase === 'target' && pendingPower) {
+    return [`Playing ${powerDetails(pendingPower).name}`, view.checked ? 'Your king is in check. Your move must still get it to safety.' : 'Your regular move comes after.'];
+  }
   if (ownTurn && view.checked) return ['Your king is in check', moveNotice || view.notice || 'Make a move that gets your king to safety.'];
-  if (ownTurn) return ['Your move', moveNotice || view.notice || (selected ? 'Choose a highlighted destination.' : 'Select a piece to see its possible moves.')];
+  if (ownTurn) return ['Your move', moveNotice || view.notice || (selected ? 'Choose a highlighted destination.'
+    : Object.keys(view.targets).length ? 'Play any number of perks from your hand, then move.' : 'Select a piece to see its possible moves.')];
   return [`${opponent} to move`, moveNotice];
 }
 
@@ -470,7 +504,7 @@ function renderRoomStatus(view: PlayerView) {
   offerDrawButton.disabled = !view.canOfferDraw;
   offerControl.tabIndex = offerDrawButton.disabled ? 0 : -1;
   setText(element('#offer-tip'), view.drawOffer ? 'A draw offer is pending.'
-    : `Offer a draw on your turn after choosing your third power-up, starting on move ${3 * view.interval + 1}.`);
+    : `Offer a draw on your turn after picking your third perk, starting on move ${3 * view.interval + 1}.`);
   setText(element('#pool-notice'), view.phase === 'choice' && view.turn === view.side ? '' : resetNotice(view));
   setText(element('#tracking-notice'), view.trackingFrom === undefined ? ''
     : `Earlier history is incomplete. Draw tracking starts after ${view.trackingFrom} individual moves.`);
@@ -500,10 +534,28 @@ function renderRoomStatus(view: PlayerView) {
     indicator.classList.toggle('sr-only', active && !offline && !checked);
     setText(indicator, !own && !view.joined ? 'Seat open' : offline ? 'Disconnected' : checked ? 'In check' : active ? 'To move' : '');
     element<HTMLElement>(`#${side}-status`).hidden = !player && !indicator.textContent;
+    renderHandBacks(side, own || !view.joined ? 0 : view.opponentHandSize);
   }
 
   game.dataset.joined = String(view.joined);
   titleTruncatedNames();
+}
+
+/** The opponent's hand, face down: how many cards they hold, never which. */
+function renderHandBacks(side: Side, count: number) {
+  const backs = element<HTMLElement>(`#${side}-hand`);
+  if (backs.dataset.count === String(count)) return;
+  const grew = backs.dataset.count !== undefined && count === Number(backs.dataset.count) + 1;
+  backs.dataset.count = String(count);
+  backs.hidden = count === 0;
+  const label = `${count} hidden ${count === 1 ? 'perk' : 'perks'} in hand`;
+  backs.setAttribute('aria-label', label);
+  backs.title = label;
+  const fan = document.createElement('span');
+  fan.className = 'hand-backs-fan';
+  for (let index = 0; index < Math.min(count, 4); index++) fan.append(cardBack());
+  if (grew) fan.lastElementChild?.classList.add('is-dealt');
+  backs.replaceChildren(fan, Object.assign(document.createElement('span'), { className: 'hand-backs-count', textContent: String(count) }));
 }
 
 /** Shows a signed-in player's username, or the side name for a guest. Usernames are only ever set as text. */
@@ -651,6 +703,99 @@ function render() {
   if ((focused || (precisionWasFocused && boardTools.hidden)) && !dialog.open && !powerDialog.open) focusSquare(...boardFocus);
   updateMoveFeedback();
   renderRoomStatus(remote);
+  renderHand();
+}
+
+/** Your own hand: face-up cards that can be played, any number per turn, before the regular move. */
+function renderHand() {
+  const view = remote;
+  if (!view) return;
+  const { hand } = view;
+  const stage = powerStage;
+  const ownTurn = view.turn === view.side;
+  const choosing = stage?.kind === 'play' && stage.mode === 'hand';
+  // Only an in-flight play disables the hand: the refresh after any action renders while that request is still settling.
+  const busy = !!stage?.pending;
+  handTray.hidden = !view.joined || view.phase === 'over' && !hand.length;
+  const key = hand.join();
+  if (handCards.dataset.key !== key) {
+    const previous = handCards.dataset.key;
+    const focusedIndex = handCards.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.index : undefined;
+    handCards.dataset.key = key;
+    handCards.replaceChildren(...hand.map(renderHandCard));
+    // Only a freshly picked card is dealt in; loading a game or playing a card doesn't animate.
+    if (previous !== undefined && key === (previous ? `${previous},${hand.at(-1)}` : hand[0])) handCards.lastElementChild?.classList.add('is-dealt');
+    if (focusedIndex !== undefined) {
+      (handCards.querySelector<HTMLButtonElement>(`[data-index="${focusedIndex}"]`) ?? handCards.querySelector<HTMLButtonElement>('.hand-card'))?.focus();
+    }
+  }
+  handCards.hidden = !hand.length;
+  for (const button of handCards.querySelectorAll<HTMLButtonElement>('.hand-card')) {
+    const id = button.dataset.power as PowerId;
+    const armed = stage?.mode === 'target' && stage.kind === 'play' && pendingHandIndex === Number(button.dataset.index);
+    const blocked = choosing && !(id in view.targets);
+    const available = choosing && !blocked && !busy;
+    button.setAttribute('aria-pressed', String(armed));
+    if (available || armed) button.removeAttribute('aria-disabled');
+    else button.setAttribute('aria-disabled', 'true');
+    button.classList.toggle('is-blocked', blocked);
+    setText(button.querySelector<HTMLElement>('.hand-card-state')!, blocked ? 'No target now' : armed ? 'Playing' : '');
+  }
+  setText(handHint, view.phase === 'over' ? 'Unplayed perks stay secret.'
+    : !hand.length ? 'Perks you pick wait here, face down to your opponent, until you play them.'
+    : stage?.mode === 'target' ? ''
+    : view.phase === 'choice' && ownTurn ? 'Pick your new perk first.'
+    : !ownTurn ? 'Play these on your turn, before your move.'
+    : view.drawOffer && view.drawOffer !== view.side ? 'Answer the draw offer first.'
+    // The room status gives this guidance until a played card's result replaces it.
+    : Object.keys(view.targets).length ? view.notice ? 'Play any number before your move.' : '' : 'None can be played right now.');
+}
+
+function renderHandCard(id: PowerId, index: number) {
+  const item = document.createElement('li');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'hand-card';
+  button.dataset.power = id;
+  button.dataset.index = String(index);
+  const details = powerDetails(id);
+  const art = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  art.classList.add('hand-card-art');
+  art.setAttribute('aria-hidden', 'true');
+  const illustration = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  illustration.setAttribute('href', `/power-art.svg#${'art' in details ? details.art : id}`);
+  art.append(illustration);
+  const label = document.createElement('span');
+  label.className = 'hand-card-label';
+  label.append(
+    Object.assign(document.createElement('strong'), { textContent: details.name }),
+    Object.assign(document.createElement('span'), { className: 'hand-card-state' }),
+  );
+  button.append(art, label);
+  const card = document.createElement('div');
+  card.className = 'power-log-card';
+  card.popover = 'auto';
+  card.setAttribute('role', 'tooltip');
+  const { description } = renderPowerCard(card, id, details);
+  description.id = `hand-card-effect-${index}`;
+  button.setAttribute('aria-describedby', description.id);
+  const popover = bindCardPopover(item, button, card);
+  button.addEventListener('click', () => {
+    const stage = powerStage;
+    if (stage?.kind === 'play' && stage.mode === 'target' && pendingHandIndex === index) {
+      returnToHand();
+      return;
+    }
+    const choices = remote?.targets[id];
+    if (stage?.kind !== 'play' || stage.mode !== 'hand' || stage.pending || sending || !choices) {
+      popover.show();
+      return;
+    }
+    card.hidePopover();
+    beginPowerTarget(id, choices, index);
+  });
+  item.append(button, card);
+  return item;
 }
 
 function positionCaptureGlimpseTip(square: HTMLElement) {
@@ -1127,15 +1272,11 @@ powerActivate.addEventListener('click', () => {
   if (powerStage?.mode !== 'target' || !isAreaPower(pendingPower) || selectedPowerTarget === null) return;
   void submitPowerAction({ type: 'power', id: pendingPower, target: selectedPowerTarget });
 });
-element<HTMLButtonElement>('#power-back').addEventListener('click', () => {
-  if (powerStage?.mode !== 'target' || powerStage.pending) return;
-  const previous = pendingPower ?? undefined;
-  powerStage.error = '';
-  phase = 'choice';
-  resetPowerTarget();
-  render();
-  openPowerChoice(previous);
+powerPlay.addEventListener('click', () => {
+  if (powerStage?.mode !== 'target' || !pendingPower || !isUntargetedPower(pendingPower)) return;
+  void submitPowerAction({ type: 'power', id: pendingPower });
 });
+element<HTMLButtonElement>('#power-back').addEventListener('click', returnToHand);
 powerReview.addEventListener('click', reviewBoard);
 powerResumeButton.addEventListener('click', () => {
   if (powerStage?.mode === 'review') openPowerChoice();
@@ -1334,22 +1475,8 @@ function positionPowerLogCard(card: HTMLElement, trigger: HTMLElement) {
   card.style.top = `${Math.max(8, Math.min(above >= 8 ? above : anchor.bottom, clientHeight - height - 8))}px`;
 }
 
-function renderPowerLogEntry(power: PowerId, index: number) {
-  const entry = document.createElement('div');
-  entry.className = 'power-log-entry';
-  const details = powerDetails(power);
-  const trigger = document.createElement('button');
-  trigger.type = 'button';
-  trigger.textContent = `Power-up: ${details.name}`;
-  const card = document.createElement('div');
-  card.className = 'power-log-card';
-  card.popover = 'auto';
-  card.setAttribute('role', 'tooltip');
-  const { description } = renderPowerCard(card, power, details);
-  description.id = `power-log-effect-${index}`;
-  trigger.setAttribute('aria-describedby', description.id);
-  entry.append(trigger, card);
-
+/** Shows a card's face beside its trigger on hover, focus or tap. The card must follow its trigger in the DOM. */
+function bindCardPopover(entry: HTMLElement, trigger: HTMLElement, card: HTMLElement) {
   const show = () => {
     if (!card.matches(':popover-open')) card.showPopover();
     positionPowerLogCard(card, trigger);
@@ -1357,12 +1484,42 @@ function renderPowerLogEntry(power: PowerId, index: number) {
   entry.addEventListener('pointerenter', event => { if (event.pointerType !== 'touch') show(); });
   entry.addEventListener('pointerleave', () => { if (document.activeElement !== trigger) card.hidePopover(); });
   trigger.addEventListener('focus', show);
-  trigger.addEventListener('click', show);
   trigger.addEventListener('blur', () => { if (!entry.matches(':hover')) card.hidePopover(); });
+  return { show };
+}
+
+function renderPowerLogEntry(power: PowerId, index: number) {
+  const entry = document.createElement('div');
+  entry.className = 'power-log-entry';
+  const details = powerDetails(power);
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.textContent = `Played ${details.name}`;
+  const card = document.createElement('div');
+  card.className = 'power-log-card';
+  card.popover = 'auto';
+  card.setAttribute('role', 'tooltip');
+  renderPowerCard(card, power, details);
+  const effect = document.createElement('p');
+  effect.className = 'power-log-effect';
+  effect.id = `power-log-effect-${index}`;
+  effect.textContent = details.description;
+  trigger.setAttribute('aria-describedby', effect.id);
+  entry.append(trigger, card, effect);
+  const { show } = bindCardPopover(entry, trigger, card);
+  trigger.addEventListener('click', show);
   return entry;
 }
 
-function renderMoveLog({ moves, powerUses }: PlayerView, previousMoveCount: number, previousPowerCount: number) {
+/** A pick stays face down in the log for both players; the card is only named once it is played. */
+function renderPickLogEntry() {
+  const entry = document.createElement('div');
+  entry.className = 'power-log-entry power-log-pick';
+  entry.append(cardBack(), 'Picked a perk');
+  return entry;
+}
+
+function renderMoveLog({ moves, powerLog }: PlayerView, previousMoveCount: number, previousPowerCount: number) {
   const entries = element<HTMLTableSectionElement>('#move-log-entries');
   const newRows = document.createDocumentFragment();
   let row: HTMLTableRowElement | undefined = entries.rows[0];
@@ -1384,9 +1541,10 @@ function renderMoveLog({ moves, powerUses }: PlayerView, previousMoveCount: numb
   let powerIndex = previousPowerCount;
   for (let ply = previousMoveCount; ply <= moves.length; ply++) {
     const moveNumber = Math.floor(ply / 2) + 1;
-    while (powerIndex < powerUses.length && powerUses[powerIndex].afterMove === ply) {
-      const { side, power } = powerUses[powerIndex];
-      turnCell(side, moveNumber).append(renderPowerLogEntry(power, powerIndex++));
+    while (powerIndex < powerLog.length && powerLog[powerIndex].afterMove === ply) {
+      const entry = powerLog[powerIndex];
+      turnCell(entry.side, moveNumber).append(entry.type === 'play' ? renderPowerLogEntry(entry.power, powerIndex) : renderPickLogEntry());
+      powerIndex++;
     }
     if (ply === moves.length) break;
     const { side, from, to, piece, promotion, castled, capturedType } = moves[ply];
@@ -1402,7 +1560,7 @@ function renderMoveLog({ moves, powerUses }: PlayerView, previousMoveCount: numb
     turnCell(side, moveNumber).append(description);
   }
   entries.prepend(newRows);
-  const hasEntries = moves.length + powerUses.length > 0;
+  const hasEntries = moves.length + powerLog.length > 0;
   element<HTMLElement>('#move-log-empty').hidden = hasEntries;
   element<HTMLTableElement>('#move-log-table').hidden = !hasEntries;
 }
@@ -1433,8 +1591,8 @@ async function refresh(force = false) {
   try {
     const { opponentReaction, ...next } = await request<RoomView>(`/api/rooms/${roomId}`);
     const previousMoveCount = remote?.moves.length ?? 0;
-    const previousPowerCount = remote?.powerUses.length ?? 0;
-    if (generation !== requestGeneration || sequence < appliedRefresh || next.moves.length < previousMoveCount || next.powerUses.length < previousPowerCount) return;
+    const previousPowerCount = remote?.powerLog.length ?? 0;
+    if (generation !== requestGeneration || sequence < appliedRefresh || next.moves.length < previousMoveCount || next.powerLog.length < previousPowerCount) return;
     if (next.rematch?.status === 'accepted') {
       localStorage.setItem(seatKey(next.rematch.id), secret);
       const url = new URL(location.pathname, location.href);
@@ -1450,7 +1608,7 @@ async function refresh(force = false) {
     const feedback = matchFeedback(remote, next);
     const square = feedback.impact?.square;
     const victim = square && remote?.board[square[0]]?.[square[1]];
-    if (next.moves.length !== previousMoveCount || next.powerUses.length !== previousPowerCount) {
+    if (next.moves.length !== previousMoveCount || next.powerLog.length !== previousPowerCount) {
       renderMoveLog(next, previousMoveCount, previousPowerCount);
     }
     remote = next;
@@ -1499,9 +1657,12 @@ async function refresh(force = false) {
     if (feedback.impact) animateCapture(feedback.impact, duration);
     if (feedback.move) gameSound.play(feedback.move, (feedback.move === 'capture' ? duration : 0) / 1000);
     if (feedback.outcome) gameSound.play(feedback.outcome, feedback.move ? (duration + 170) / 1000 : 0);
-    if (enteringPowerStage) openPowerChoice();
+    if (enteringPowerStage && powerStage?.kind !== 'play') openPowerChoice();
     else if (phase === 'target') highlightPowerArea(document.activeElement);
-    else if (previousPowerStage && !powerStage && (previousPowerStage.mode !== 'review' || resumeFocused) && !gameOver && !dialog.open) {
+    else if (previousPowerStage?.kind === 'choice' && powerStage?.kind === 'play' && (previousPowerStage.mode !== 'review' || resumeFocused) && !gameOver && !dialog.open) {
+      // The new card joins the end of the hand, ready to play now or later.
+      handCards.querySelector<HTMLButtonElement>('li:last-child .hand-card')?.focus();
+    } else if (previousPowerStage?.kind === 'play' && previousPowerStage.mode === 'target' && powerStage?.kind === 'play' && !gameOver && !dialog.open) {
       const firstMove = Object.keys(next.options)[0];
       const [r, c] = firstMove ? firstMove.split(',').map(Number)
         : next.side === 'white' ? [board.length - 1, 0] : [0, board.length - 1];

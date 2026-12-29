@@ -1,7 +1,7 @@
 import { completeMove, hasLegalMove, inCheck, legalMoves, other, resolveMove, type Board, type MoveInput, type Side, type Square } from './game';
 import type { CapturedPawn, PowerId } from './powerups';
 
-type Position = { board: Board; turn: Side; captured: CapturedPawn[]; banned: PowerId[] };
+type Position = { board: Board; turn: Side; captured: CapturedPawn[]; banned: PowerId[]; hands?: Record<Side, PowerId[]> };
 export type DrawHistory = {
   positions: Record<string, number>;
   last: string;
@@ -15,7 +15,7 @@ export type Result = {
     'no-mating-potential' | 'concession' | 'resignation' | 'agreement';
 };
 
-export function positionKey({ board, turn, captured, banned }: Position): string {
+export function positionKey({ board, turn, captured, banned, hands }: Position): string {
   const pieces = [];
   const enPassant = [];
   const rights = [];
@@ -36,7 +36,10 @@ export function positionKey({ board, turn, captured, banned }: Position): string
     }
   }
   const reserves = banned.includes('sub') ? [] : captured.map(p => `${p.side}:${p.square}`).sort();
-  return JSON.stringify([board.length, turn, pieces, rights, enPassant, reserves]);
+  const key: unknown[] = [board.length, turn, pieces, rights, enPassant, reserves];
+  // Held cards are options too. Empty hands keep the key used before hands existed.
+  if (hands && (hands.white.length || hands.black.length)) key.push([[...hands.white].sort(), [...hands.black].sort()]);
+  return JSON.stringify(key);
 }
 
 export function startHistory(position: Position): DrawHistory {
