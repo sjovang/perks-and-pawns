@@ -2,28 +2,35 @@ import type { PlayerView } from '../server/store';
 import type { Side, Square } from './game';
 import { crossroadsSquares, type PowerId } from './powerups';
 
-type StageView = Pick<PlayerView, 'side' | 'host' | 'phase' | 'joined' | 'turn' | 'moves' | 'banned'>;
+type StageView = Pick<PlayerView, 'side' | 'host' | 'phase' | 'joined' | 'turn' | 'moves' | 'banned' | 'powerLog'>;
 
+/**
+ * `play` covers your own turn after any pick: cards wait in `hand` mode and enter `target` mode while one is being played.
+ * The pregame stages and the pick use the dialog, which can be dismissed to `review` the board.
+ */
 export type PowerStage = {
   key: string;
-  kind: 'setup' | 'ban' | 'choice';
-  mode: 'dialog' | 'review' | 'target';
+  kind: 'setup' | 'ban' | 'choice' | 'play';
+  mode: 'dialog' | 'review' | 'target' | 'hand';
   ban: PowerId | null;
   pending: boolean;
   error: string;
 };
 
 export function reconcilePowerStage(current: PowerStage | null, room: string | null, view: StageView): PowerStage | null {
-  const { banned, host, joined, moves, phase, side, turn } = view;
+  const { banned, host, joined, moves, phase, powerLog, side, turn } = view;
   if (!room) return null;
   if (!(phase === 'setup' && host || joined && (
     phase === 'ban' && side === (banned.length ? 'black' : 'white') ||
-    phase === 'choice' && side === turn))) return null;
+    (phase === 'choice' || phase === 'playing') && side === turn))) return null;
 
-  // Every move has a log entry, even if both coordinates are hidden by fog.
-  const round = phase === 'choice' ? moves.length : phase === 'ban' ? banned.length : 0;
+  // Every move has a log entry, even if both coordinates are hidden by fog. Each played card starts a fresh hand stage.
+  const round = phase === 'choice' ? moves.length : phase === 'playing' ? `${moves.length}.${powerLog.length}` : phase === 'ban' ? banned.length : 0;
   const key = `${room}:${side}:${phase}:${round}`;
-  return current?.key === key ? current : { key, kind: phase, mode: 'dialog', ban: null, pending: false, error: '' };
+  if (current?.key === key) return current;
+  return phase === 'playing'
+    ? { key, kind: 'play', mode: 'hand', ban: null, pending: false, error: '' }
+    : { key, kind: phase, mode: 'dialog', ban: null, pending: false, error: '' };
 }
 
 export type BoardPowerTarget = { square: Square; value: string };

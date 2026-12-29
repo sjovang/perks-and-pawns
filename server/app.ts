@@ -110,6 +110,7 @@ function parseAction(value: unknown): RoomAction {
     return { type: 'setup', interval: action.interval, fogOfWar: action.fogOfWar, initiativeEnabled: action.initiativeEnabled, ...(action.variant === undefined ? {} : { variant: action.variant }) };
   }
   if (action.type === 'ban' && isPowerId(action.id)) return { type: 'ban', id: action.id };
+  if (action.type === 'pick' && isPowerId(action.id)) return { type: 'pick', id: action.id };
   if (action.type === 'power' && isPowerId(action.id) && (action.target === undefined || typeof action.target === 'string')) {
     return { type: 'power', id: action.id, ...(action.target === undefined ? {} : { target: action.target }) };
   }

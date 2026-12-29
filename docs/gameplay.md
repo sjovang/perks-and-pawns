@@ -68,29 +68,31 @@ When enabled, the initiative meter above the players estimates who is ahead from
 | Red dashed `!` | Your piece is threatened by a hidden opponent. Intervening pieces still block attacks; the marker doesn't identify the attacker or its location. |
 | Gold `+` and dashed square | Your piece threatens an unseen opponent on the marked square. Its type stays hidden. |
 | Red `CHECK` | Your king is in check, also announced in the player indicator and status. Unsafe moves are not offered and cannot execute, including against hidden attackers. Pieces without legal moves cannot be selected. |
-| Move dots | Attempts are based on visible information; hidden pieces don't shorten the preview or show a capture ring. A rook, bishop, or queen stops on and captures the first unseen opponent in its path. Pawns can't capture forward; a blocked double advance stops after the first clear step. No progress means no completed move: try again. |
+| Move dots | Attempts are based on visible information; hidden pieces don't shorten the preview or show a capture ring. A rook, bishop, or queen stops on and captures the first unseen opponent in its path, or stops before a fortified one. Pawns can't capture forward; a blocked double advance stops after the first clear step. When a hidden piece blocks your path, the status says only to you where you aimed, where the piece stopped, and what it captured there. No progress means no completed move: try again. |
 
 ### Game log
 
-The log shows numbered moves newest first, with White and Black side by side. Power cards appear before the activating player's move; hover, focus, or tap to see the card, not its target or private result.
+The log shows numbered moves newest first, with White and Black side by side. Perks appear before that player's move. A pick shows only a face-down card; a played card shows only its name. Hover, focus, or tap a played card to see the full card with its effect, but not its target or private result. When a hidden piece blocked one of your moves, your log entry shows the square you aimed for and where it was blocked, for example `Bishop · a6 → d-1 · Blocked at a4 · Captured pawn`. Your opponent sees only what the table below allows, never the square you aimed for.
 
 | Opponent action | What the log reveals |
 | --- | --- |
 | Move | Only endpoints where you saw the piece leave or arrive, except for capture destinations. The type is shown if at least one endpoint was visible and the type was recorded or verified by replay. |
 | Capture | The destination and the piece taken, even if the destination was fogged. This does not reveal a hidden origin or add the hidden attacker's type to the log. |
 | Promotion or castling | Promotion when the destination was visible; castling when both endpoints were visible. |
+| Perk pick | Only that a perk was picked, never which card or the pair it came from. Your own picks are logged the same way; your hand shows what you hold. |
+| Perk play | The card's name, with its effect on the hover card, not its target or private result. |
 | Move recorded before the log existed | Stays hidden. |
 
 ## Power-ups
 
-1. The clock in your player card counts down your moves until the next perk. Hover, focus, or tap the clock for details. When due, choose one of two playable cards before making your regular move. Dismiss the chooser to inspect the board or help, then resume from the game view.
-2. Select a highlighted target if required. Scout and Night Watch preview their area; Radar previews one of four labeled quadrants for confirmation. Use **Back to cards** to change your choice before activating.
-3. Activate and make your regular move. A perk must leave a legal move; your king must be safe on landing and after effects expire. Persistent effects are labeled for the affected piece's owner.
+1. The clock in your player card counts down your moves until the next perk. Hover, focus, or tap the clock for details. When due, pick one of two playable cards before your regular move. It goes to your hand under the player cards. Your opponent sees only a face-down card and a count in your player card. Dismiss the chooser to inspect the board or help, then resume from the game view.
+2. On your turn, before moving, play any number of cards from your hand, one at a time. Select a card, then a highlighted target if required. Scout and Night Watch preview their area; Radar previews one of four labeled quadrants for confirmation; cards without a target open a dialog to activate them, without moving the board. Use **Back to hand** to choose another card. Cards you don't play stay in your hand for later turns.
+3. Make your regular move. A perk must leave a legal move; your king must be safe on landing and after effects expire. Persistent effects are labeled for the affected piece's owner. A held card with no valid target right now is marked **No target now** until it has one.
 
 | Pool event | Rule |
 | --- | --- |
-| Activation | Removes the chosen card from the shared pool. Unchosen cards stay available. |
-| Fewer than two playable unused cards | Refill the pool, keeping both bans and any last playable choice. The active player sees the reset in the chooser; the opponent sees it in the waiting status and the next chooser. |
+| Pick | Removes the picked card from the shared pool. The other card stays available. Playing a card from your hand doesn't change the pool. |
+| Fewer than two playable unused cards | Refill the pool, keeping both bans and any last playable choice. Held cards don't count as unused, so after a refill a card someone holds can be offered again. The active player sees the reset in the chooser; the opponent sees it in the waiting status and the next chooser. |
 | Too few playable cards after refill (fog off) | Fill gaps with piece-specific **Sentry** (visible attackers of candidate squares) or **Radar** (projected opposing replies). Even a lone movable king qualifies. These private estimates use visible information only, do not change moves, and are outside the catalog and ban draft. |
 
 ### Card reference
@@ -120,17 +122,17 @@ The [catalog](../src/powerups.ts) has 20 cards. Keep its size even so two bans l
 | Bank Shot | Let a bishop bounce a diagonal move off one edge of the current board until it moves. Its path stops at the first occupied square as usual, and it cannot bounce at a corner. |
 | Backstrike | Let a pawn capture one square diagonally backward until it moves. It cannot move backward into an empty square or capture en passant backward. |
 
-Reveal effects last for the activating move and can see through smoke.
+Reveal effects last through your move that turn and can see through smoke.
 
 ## End of game
 
 | Outcome | Rule |
 | --- | --- |
 | Checkmate or stalemate | Evaluated before offering the next perk. Checkmate takes precedence over automatic draws on the final move. |
-| Threefold repetition | Automatic on the third occurrence. Counts the starting position and each completed move. Compares the board, side to move, castling rights, legal en passant, movement and protection effects, Decoys, and relevant captured-pawn reserves. Ignores private visibility and future draws from the card pool. |
+| Threefold repetition | Automatic on the third occurrence. Counts the starting position and each completed move. Compares the board, side to move, castling rights, legal en passant, movement and protection effects, Decoys, relevant captured-pawn reserves, and the cards each player holds. Ignores private visibility and future draws from the card pool. |
 | 50-move draw | Automatic after 50 moves each without a pawn move or capture. Super Sub, Field Promotion, and deliberate Decoy captures also reset the count; passive expiry and expansion do not. |
 | Dead position | Draws when checkmate is provably impossible given effects, reserves, and reachable powers. Uncertain positions remain playable. |
-| Offer draw | After choosing your third perk (your move 19, 25, or 31), offer on your turn before moving. Your opponent must accept or decline before playing. Declining clears the offer. |
+| Offer draw | After picking your third perk (your move 19, 25, or 31), offer on your turn before moving. Your opponent must accept or decline before playing. Declining clears the offer. |
 | Concede | Opponent wins unless they cannot possibly checkmate, in which case the result is a draw. |
 
 Select **Rematch** above the finished board to invite the same opponent to play again. They can accept or decline. Accepting opens a new game for both players with the same settings, swapped colors, and new perk bans. The original result stays in your history if you were signed in.

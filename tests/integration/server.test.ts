@@ -171,18 +171,21 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
         ($1, 6, 'offer', 'white', '{"powers":["watch","scout"]}'),
         ($1, 7, 'power', 'white', '{"power":"scout","offered":["recon","scout"]}'),
         ($1, 8, 'offer', 'black', '{"powers":["scout","recon"]}'),
+        ($1, 9, 'pick', 'black', '{"power":"recon","offered":["scout","recon"]}'),
+        ($1, 10, 'power', 'black', '{"power":"recon"}'),
         ($2, 1, 'power', 'black', '{"power":"scout"}'),
         ($3, 1, 'ban', 'white', '{"power":"scout"}')`, ids);
 
       const all = await store.powerStatistics(statisticsPeriods[0]);
-      expect(all).toMatchObject({ games: 2, offers: 4, choices: 3 });
+      expect(all).toMatchObject({ games: 2, offers: 4, choices: 4 });
       expect(all.cards).toEqual(expect.arrayContaining([
-        { id: 'scout', drafted: 2, banned: 0, choices: 3, picked: 3, activations: 4, wins: 1, losses: 1, draws: 1 },
+        { id: 'scout', drafted: 2, banned: 0, choices: 4, picked: 3, activations: 4, wins: 1, losses: 1, draws: 1 },
+        { id: 'recon', drafted: 0, banned: 0, choices: 3, picked: 1, activations: 1, wins: 0, losses: 1, draws: 0 },
         { id: 'smoke', drafted: 2, banned: 1, choices: 0, picked: 0, activations: 0, wins: 0, losses: 0, draws: 0 },
       ]));
       expect(all.pairs).toHaveLength(2);
       expect(all.pairs).toEqual(expect.arrayContaining([
-        { first: 'recon', second: 'scout', firstPicks: 0, secondPicks: 2 },
+        { first: 'recon', second: 'scout', firstPicks: 1, secondPicks: 2 },
         { first: 'expand', second: 'scout', firstPicks: 0, secondPicks: 1 },
       ]));
       expect(await store.powerStatistics(statisticsPeriods[2])).toMatchObject({
@@ -294,15 +297,15 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       method: 'POST', token, body: { type: 'move', from: [7, 3], to: [2, 3] },
     });
     expect(await action(white.token)).toEqual({
-      status: 200, body: { ok: true, move: { from: [7, 3], to: [4, 3], boardSize: 8 } },
+      status: 200, body: { ok: true, move: { from: [7, 3], to: [4, 3], boardSize: 8, notice: 'Path to d6 was blocked at d4. Captured a rook there.' } },
     });
     const rejected = await action(black.token);
     expect(rejected.status).toBe(400);
     expect(rejected.body).not.toHaveProperty('move');
     const whiteView = (await call(server.url, room, { token: white.token })).body;
     expect(whiteView.board[4][3]).toEqual({ side: 'white', type: 'queen' });
-    expect(whiteView.notice).toBe('Move stopped at d4.');
-    expect(whiteView.moves).toEqual([{ side: 'white', from: 'd1', to: 'd4', piece: 'queen', captureSquare: 'd4', capturedType: 'rook' }]);
+    expect(whiteView.notice).toBe('Path to d6 was blocked at d4. Captured a rook there.');
+    expect(whiteView.moves).toEqual([{ side: 'white', from: 'd1', to: 'd4', requested: 'd6', piece: 'queen', captureSquare: 'd4', capturedType: 'rook' }]);
     const blackView = (await call(server.url, room, { token: black.token })).body;
     expect(blackView).not.toHaveProperty('move');
     expect(blackView.notice).toBe('');
@@ -358,6 +361,8 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     ];
     expect((await view(white.token)).body.moves).toEqual(firstMoves);
 
+    await act(white.token, { type: 'pick', id: 'expand' });
+    expect((await view(black.token)).body).toMatchObject({ hand: [], opponentHandSize: 1 });
     await act(white.token, { type: 'power', id: 'expand' });
     expect((await view(white.token)).body.board).toHaveLength(10);
     await act(white.token, { type: 'move', from: [7, 1], to: [6, 1] });
@@ -366,24 +371,29 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(await triggerOffer(12, { type: 'move', from: [2, 2], to: [4, 2] })).toEqual(['recon', 'expand']);
     expect((await view(white.token)).body.pendingResets).toBe(1);
     expect((await view(black.token)).body).toMatchObject({ pendingResets: 1, offered: [], targets: {} });
-    await act(white.token, { type: 'power', id: 'recon' });
+    await act(white.token, { type: 'pick', id: 'recon' });
     await act(white.token, { type: 'move', from: [8, 1], to: [8, 0] });
     const third = await triggerOffer(18, { type: 'move', from: [2, 8], to: [3, 8] });
     expect(third).toContain('expand');
     expect(third).not.toContain('recon');
+    await act(white.token, { type: 'pick', id: 'expand' });
+    await act(white.token, { type: 'power', id: 'recon' });
     await act(white.token, { type: 'power', id: 'expand' });
     await act(white.token, { type: 'move', from: [9, 1], to: [11, 1] });
-    const powerUses = [
-      { side: 'white', power: 'expand', afterMove: 2 },
-      { side: 'white', power: 'recon', afterMove: 4 },
-      { side: 'white', power: 'expand', afterMove: 6 },
+    const powerLog = [
+      { type: 'pick', side: 'white', afterMove: 2 },
+      { type: 'play', side: 'white', power: 'expand', afterMove: 2 },
+      { type: 'pick', side: 'white', afterMove: 4 },
+      { type: 'pick', side: 'white', afterMove: 6 },
+      { type: 'play', side: 'white', power: 'recon', afterMove: 6 },
+      { type: 'play', side: 'white', power: 'expand', afterMove: 6 },
     ];
     const whiteView = (await view(white.token)).body;
     const blackView = (await view(black.token)).body;
     expect(whiteView.board).toHaveLength(12);
     expect(blackView.board).toHaveLength(12);
-    expect(whiteView.powerUses).toEqual(powerUses);
-    expect(blackView.powerUses).toEqual(powerUses);
+    expect(whiteView.powerLog).toEqual(powerLog);
+    expect(blackView.powerLog).toEqual(powerLog);
     expect(whiteView.moves.slice(0, 3)).toEqual([...firstMoves, { side: 'white', from: 'a2', to: 'a3', piece: 'pawn' }]);
     expect(blackView.moves[3]).toEqual({ side: 'black', from: 'b7', to: 'b5', piece: 'pawn' });
     expect(whiteView.moves[4]).toEqual({ side: 'white', from: 'a1', to: '-a1', piece: 'rook' });
@@ -500,17 +510,17 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const white = host.side === 'white' ? host : guest;
     const act = (body: unknown) => call(server.url, `${room}/action`, { method: 'POST', token: white.token, body });
     await db.query(`UPDATE games SET snapshot = snapshot || '{"phase":"choice","offered":["recon","scout"]}'::jsonb WHERE id = $1`, [host.id]);
-    expect((await act({ type: 'power', id: 'recon' })).status).toBe(200);
+    expect((await act({ type: 'pick', id: 'recon' })).status).toBe(200);
     await db.query(`UPDATE games SET snapshot = (snapshot - 'usedPowers') || '{"phase":"choice","offered":["recon","scout"]}'::jsonb WHERE id = $1`, [host.id]);
     const legacy = (await call(server.url, room, { token: white.token })).body;
     expect(legacy.offered).toEqual(['scout', 'expand']);
-    expect((await act({ type: 'power', id: 'recon' })).status).toBe(400);
-    expect((await act({ type: 'power', id: 'scout', target: '4,4' })).status).toBe(200);
+    expect((await act({ type: 'pick', id: 'recon' })).status).toBe(400);
+    expect((await act({ type: 'pick', id: 'scout' })).status).toBe(200);
     const { rows } = await db.query(`SELECT snapshot->'usedPowers' AS used FROM games WHERE id = $1`, [host.id]);
     expect(rows[0].used).toEqual(['recon', 'scout']);
   });
 
-  it('logs activated power names for both players without exposing offers, targets or results', async () => {
+  it('logs picks without naming the card, and names played cards for both players without exposing targets or results', async () => {
     const server = await startInstance();
     const host = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
     const room = `/api/rooms/${host.id}`;
@@ -520,18 +530,25 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const act = (token: string, body: unknown) => call(server.url, `${room}/action`, { method: 'POST', token, body });
     await db.query(`UPDATE games SET snapshot = snapshot || '{"phase":"choice","offered":["radar","scout"]}'::jsonb WHERE id = $1`, [host.id]);
 
-    expect(await view(black.token)).toMatchObject({ powerUses: [], offered: [], targets: {} });
+    expect(await view(black.token)).toMatchObject({ powerLog: [], offered: [], targets: {} });
+    expect((await act(white.token, { type: 'power', id: 'radar', target: '0' })).status).toBe(400);
+    expect((await act(white.token, { type: 'pick', id: 'radar' })).status).toBe(200);
+    const picked = [{ type: 'pick', side: 'white', afterMove: 0 }];
+    expect(await view(white.token)).toMatchObject({ powerLog: picked, hand: ['radar'] });
+    const hidden = await view(black.token);
+    expect(hidden).toMatchObject({ powerLog: picked, hand: [], opponentHandSize: 1 });
+    expect(JSON.stringify(hidden.powerLog)).not.toContain('radar');
+
     expect((await act(white.token, { type: 'power', id: 'radar', target: 'invalid' })).status).toBe(400);
-    expect((await view(white.token)).powerUses).toEqual([]);
+    expect((await view(white.token)).powerLog).toEqual(picked);
     expect((await act(white.token, { type: 'power', id: 'radar', target: '0' })).status).toBe(200);
-    const powerUses = [{ side: 'white', power: 'radar', afterMove: 0 }];
-    expect((await view(white.token)).powerUses).toEqual(powerUses);
+    const powerLog = [...picked, { type: 'play', side: 'white', power: 'radar', afterMove: 0 }];
+    expect((await view(white.token)).powerLog).toEqual(powerLog);
     const opponent = await view(black.token);
-    expect(opponent.powerUses).toEqual(powerUses);
-    expect(opponent).toMatchObject({ notice: '', moves: [] });
+    expect(opponent).toMatchObject({ powerLog, opponentHandSize: 0, notice: '', moves: [] });
 
     expect((await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] })).status).toBe(200);
-    expect(await view(white.token)).toMatchObject({ powerUses, moves: [{ side: 'white', from: 'e2', to: 'e4' }] });
+    expect(await view(white.token)).toMatchObject({ powerLog, moves: [{ side: 'white', from: 'e2', to: 'e4' }] });
   });
 
   it('shares reactions between seats and enforces a per-seat cooldown across server instances', async () => {

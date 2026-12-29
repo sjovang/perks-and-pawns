@@ -30,8 +30,9 @@ export type PowerStatistics = {
 };
 
 export async function readPowerStatistics(pool: pg.Pool, period: StatisticsPeriod): Promise<PowerStatistics> {
-  // Pair old activations with the preceding offer for that seat. New activations carry the exact options,
-  // including when loading an older snapshot repaired the original offer.
+  // A pick names the pair it came from. Before hands existed, a card was played as it was picked, so those
+  // activations count as picks too: newer ones carry their options and older ones pair with the seat's preceding offer.
+  // A later play from a hand follows a pick, never an offer, so it is only counted as an activation.
   type SummaryKey = 'games' | 'offers' | 'choices';
   const { rows: [row] } = await pool.query<Omit<PowerStatistics, SummaryKey> & Record<SummaryKey, string>>(`
     WITH finished AS (
@@ -43,18 +44,21 @@ export async function readPowerStatistics(pool: pg.Pool, period: StatisticsPerio
     ), records AS (
       SELECT e.game_id, e.seq, e.side, e.type, e.payload, g.winner
       FROM finished g JOIN game_events e ON e.game_id = g.id
-      WHERE e.type IN ('ban', 'offer', 'power')
+      WHERE e.type IN ('ban', 'offer', 'pick', 'power')
     ), choices_and_uses AS (
       SELECT *, lag(type) OVER seat AS previous_type, lag(payload->'powers') OVER seat AS previous_offer
-      FROM records WHERE type IN ('offer', 'power')
+      FROM records WHERE type IN ('offer', 'pick', 'power')
       WINDOW seat AS (PARTITION BY game_id, side ORDER BY seq)
+    ), picks AS (
+      SELECT payload->>'power' AS id,
+             COALESCE(payload->'offered', CASE WHEN type = 'power' AND previous_type = 'offer' THEN previous_offer END) AS options
+      FROM choices_and_uses WHERE type IN ('pick', 'power')
     ), uses AS (
-      SELECT game_id, side, winner, payload->>'power' AS id,
-             COALESCE(payload->'offered', CASE WHEN previous_type = 'offer' THEN previous_offer END) AS options
+      SELECT game_id, side, winner, payload->>'power' AS id
       FROM choices_and_uses WHERE type = 'power'
     ), resolved AS (
       SELECT id, least(options->>0, options->>1) AS first, greatest(options->>0, options->>1) AS second
-      FROM uses
+      FROM picks
       WHERE options->>0 <> options->>1 AND id IN (options->>0, options->>1) AND options->>2 IS NULL
     ), seat_uses AS (
       SELECT game_id, side, winner, id, count(*) AS activations

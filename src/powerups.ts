@@ -187,12 +187,18 @@ export function boardTargets(id: PowerId, state: PowerState, side: Side): { squa
   });
 }
 
+export function isUntargetedPower(id: PowerId): boolean {
+  return id === 'recon' || id === 'royal' || id === 'expand';
+}
+
+/** Whether a card can be played now. Held cards can become unplayable, for example when their only target is captured. */
+export function canPlayPower(state: PowerState, side: Side, id: PowerId): boolean {
+  if (state.fogOfWar === false && fogPowers.has(id)) return false;
+  return isUntargetedPower(id) || targets(id, state, side).length > 0;
+}
+
 export function eligiblePowers(state: PowerState, side: Side, banned: readonly PowerId[]): PowerId[] {
-  return matchPowerIds(state.fogOfWar).filter(id => {
-    if (banned.includes(id)) return false;
-    if (id === 'recon' || id === 'royal' || id === 'expand') return true;
-    return targets(id, state, side).length > 0;
-  });
+  return matchPowerIds(state.fogOfWar).filter(id => !banned.includes(id) && canPlayPower(state, side, id));
 }
 
 export function powerOfferPool(
@@ -253,7 +259,7 @@ function tacticalPreview(board: Board, side: Side, from: Square, art: 'sentry' |
 export function applyPower(state: PowerState, side: Side, id: PowerId, target?: string): PowerState {
   const power = powerDetails(id);
   const choices = targets(id, state, side);
-  const untargeted = id === 'recon' || id === 'royal' || id === 'expand';
+  const untargeted = isUntargetedPower(id);
   if ((state.fogOfWar === false && fogPowers.has(id)) || (!untargeted && !choices.length)) throw new Error(`Power is unavailable: ${id}`);
   if (untargeted ? target !== undefined : !choices.some(choice => choice.value === target)) throw new Error(`Invalid target for ${id}`);
   let board = state.board.map(rank => rank.map(piece => piece ? { ...piece } : null));

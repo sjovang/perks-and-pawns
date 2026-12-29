@@ -51,11 +51,7 @@ export function sameSquare(a: Square | undefined, b: Square): boolean {
   return a?.[0] === b[0] && a[1] === b[1];
 }
 
-export function shortenedLanding(move: ConfirmedMove, requested: Square): string {
-  return move.castled || sameSquare(move.to, requested) ? '' : `Move stopped at ${squareName(move.boardSize, ...move.to)}.`;
-}
-
-type FeedbackView = Pick<PlayerView, 'side' | 'board' | 'moves' | 'powerUses' | 'result'>;
+type FeedbackView = Pick<PlayerView, 'side' | 'board' | 'moves' | 'powerLog' | 'result'>;
 type CaptureValue = 1 | 3 | 5 | 9;
 const captureValues: Record<NonNullable<PlayerView['moves'][number]['capturedType']>, CaptureValue | undefined> = {
   pawn: 1, knight: 3, bishop: 3, rook: 5, queen: 9, king: undefined,
@@ -70,7 +66,7 @@ export function matchFeedback(before: FeedbackView | null, after: FeedbackView):
   const result = before && !before.result ? after.result : null;
   let impact: MatchFeedback['impact'];
   if (move?.captureSquare && before?.board.length === after.board.length
-    && after.powerUses.at(-1)?.afterMove !== after.moves.length) {
+    && !after.powerLog.some(entry => entry.type === 'play' && entry.afterMove === after.moves.length)) {
     const size = after.board.length;
     for (let row = 0; row < size && !impact; row++) {
       for (let col = 0; col < size; col++) {

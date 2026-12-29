@@ -167,7 +167,7 @@
       "refersTo": "power-card",
       "description": "Raised perk option with a name, description, and explicit selection state.",
       "html": "<button class=\"ds-card\" type=\"button\" aria-pressed=\"true\"><strong>Scout</strong><span>Reveal a 3×3 area of your choice for this move.</span></button>",
-      "css": ".ds-card{display:flex;flex-direction:column;gap:8px;padding:12px;text-align:left;font:inherit;background:#493640;border:1px solid #8e6e72;color:#f1e1d7;cursor:pointer}.ds-card strong{color:#ffddbc;font-size:17px}.ds-card span{font-size:14px;line-height:1.45}.ds-card[aria-pressed=true]{background:#634950;border-color:#ffddbc;box-shadow:inset 0 0 0 1px #ffddbc}.ds-card:disabled{background:#302830;border-color:#8e6e72;cursor:not-allowed}.ds-card:focus-visible{outline:3px solid #f1bd8f;outline-offset:3px}"
+      "css": ".ds-card{display:flex;flex-direction:column;gap:10px;padding:10px;text-align:left;font:inherit;background:#493640;border:1px solid #8e6e72;color:#f1e1d7;cursor:pointer}.ds-card strong{color:#ffddbc;font-size:17px}.ds-card span{font-size:14px;line-height:1.45}.ds-card[aria-pressed=true]{background:#634950;border-color:#ffddbc;box-shadow:inset 0 0 0 1px #ffddbc}.ds-card:disabled{background:#302830;border-color:#8e6e72;cursor:not-allowed}.ds-card:focus-visible{outline:3px solid #f1bd8f;outline-offset:3px}"
     },
     {
       "name": "Statistics period",

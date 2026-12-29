@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PlayerView } from '../server/store';
-import { canAnimateLanding, matchFeedback, orientedIndex, pieceBadges, resizeBoardFocus, shortenedLanding, stepBoardFocus } from '../src/board-view';
+import { canAnimateLanding, matchFeedback, orientedIndex, pieceBadges, resizeBoardFocus, stepBoardFocus } from '../src/board-view';
 import type { Piece, Square } from '../src/game';
 import { finishTurn } from '../src/powerups';
 
@@ -46,11 +46,6 @@ describe('confirmed move feedback', () => {
     return { side: 'white', board, moves: [{ side: 'white', from: 'd1', to: 'd4' }] };
   };
 
-  it('announces the true destination only for a changed landing', () => {
-    expect(shortenedLanding(move, [2, 3])).toBe('Move stopped at d4.');
-    expect(shortenedLanding(move, move.to)).toBe('');
-  });
-
   it('animates the confirmed sprite, not a stale view, expanded board, or quick reply', () => {
     const latest = moveView();
     expect(canAnimateLanding(move, before, latest)).toBe(true);
@@ -63,12 +58,13 @@ describe('confirmed move feedback', () => {
   });
 
   it('uses the captured square even if the attacker is hidden or lands elsewhere', () => {
-    const next = { ...moveView(), powerUses: [], result: null };
+    const next = { ...moveView(), powerLog: [], result: null };
     const previous = { ...next, moves: [] };
     expect(matchFeedback(previous, next).move).toBe('move');
     const capture = { ...next, moves: [{ side: 'black' as const, from: null, to: null, captureSquare: 'e4' }] };
     expect(matchFeedback(previous, capture)).toMatchObject({ move: 'capture', impact: { square: [4, 4], value: 1 } });
-    expect(matchFeedback(previous, { ...capture, powerUses: [{ side: 'white', power: 'recon', afterMove: 1 }] }).impact).toBeUndefined();
+    expect(matchFeedback(previous, { ...capture, powerLog: [{ type: 'play', side: 'white', power: 'recon', afterMove: 1 }] }).impact).toBeUndefined();
+    expect(matchFeedback(previous, { ...capture, powerLog: [{ type: 'pick', side: 'white', afterMove: 1 }] }).impact).toEqual({ square: [4, 4], value: 1 });
     expect(matchFeedback(null, capture).move).toBeUndefined();
     expect(matchFeedback(capture, capture).move).toBeUndefined();
   });
@@ -76,7 +72,7 @@ describe('confirmed move feedback', () => {
   it.each([
     ['pawn', 1], ['knight', 3], ['bishop', 3], ['rook', 5], ['queen', 9],
   ] as const)('scales the burst for a captured %s even if it was hidden before the move', (capturedType, value) => {
-    const next = { ...moveView(), powerUses: [], result: null };
+    const next = { ...moveView(), powerLog: [], result: null };
     const previous = { ...next, moves: [] };
     next.moves[0] = { ...next.moves[0], captureSquare: 'd4', capturedType };
     expect(matchFeedback(previous, next).impact).toEqual({ square: [4, 3], value });
@@ -87,7 +83,7 @@ describe('confirmed move feedback', () => {
     ['black', 'loss'],
     [null, 'draw'],
   ] as const)('cues the result for this seat once (%s)', (winner, cue) => {
-    const previous = { ...moveView(), powerUses: [], result: null };
+    const previous = { ...moveView(), powerLog: [], result: null };
     const next = { ...previous, result: { winner, reason: winner ? 'checkmate' as const : 'agreement' as const } };
     expect(matchFeedback(previous, next).outcome).toBe(cue);
     expect(matchFeedback(next, next).outcome).toBeUndefined();
