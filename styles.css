@@ -472,7 +472,6 @@ h2, p { margin: 0; }
 .move-log .power-log-entry { color: var(--accent); font: 14px var(--sans); }
 .move-log .power-log-pick { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 .power-log-pick .card-back { width: 10px; height: 14px; }
-.move-log .power-log-effect { margin-top: 2px; color: var(--perk-ink); font: 13px/1.35 var(--sans); }
 .power-log-entry + * { margin-top: 4px; }
 .power-log-entry > button { padding: 0; border: 0; background: none; font: inherit; text-align: left; cursor: help; }
 .power-log-entry > button:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }

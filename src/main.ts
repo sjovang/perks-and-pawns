@@ -1499,13 +1499,11 @@ function renderPowerLogEntry(power: PowerId, index: number) {
   card.className = 'power-log-card';
   card.popover = 'auto';
   card.setAttribute('role', 'tooltip');
-  renderPowerCard(card, power, details);
-  const effect = document.createElement('p');
-  effect.className = 'power-log-effect';
-  effect.id = `power-log-effect-${index}`;
-  effect.textContent = details.description;
-  trigger.setAttribute('aria-describedby', effect.id);
-  entry.append(trigger, card, effect);
+  // The face-up card carries the effect; the log line names only the card to keep the log compact.
+  const { description } = renderPowerCard(card, power, details);
+  description.id = `power-log-effect-${index}`;
+  trigger.setAttribute('aria-describedby', description.id);
+  entry.append(trigger, card);
   const { show } = bindCardPopover(entry, trigger, card);
   trigger.addEventListener('click', show);
   return entry;

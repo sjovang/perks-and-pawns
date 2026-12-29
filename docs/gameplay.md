@@ -72,7 +72,7 @@ When enabled, the initiative meter above the players estimates who is ahead from
 
 ### Game log
 
-The log shows numbered moves newest first, with White and Black side by side. Perks appear before that player's move. A pick shows only a face-down card; a played card shows its name and effect. Hover, focus, or tap a played card to see the full card, but not its target or private result. When a hidden piece blocked one of your moves, your log entry shows the square you aimed for and where it was blocked, for example `Bishop · a6 → d-1 · Blocked at a4 · Captured pawn`. Your opponent sees only what the table below allows, never the square you aimed for.
+The log shows numbered moves newest first, with White and Black side by side. Perks appear before that player's move. A pick shows only a face-down card; a played card shows only its name. Hover, focus, or tap a played card to see the full card with its effect, but not its target or private result. When a hidden piece blocked one of your moves, your log entry shows the square you aimed for and where it was blocked, for example `Bishop · a6 → d-1 · Blocked at a4 · Captured pawn`. Your opponent sees only what the table below allows, never the square you aimed for.
 
 | Opponent action | What the log reveals |
 | --- | --- |
@@ -80,7 +80,7 @@ The log shows numbered moves newest first, with White and Black side by side. Pe
 | Capture | The destination and the piece taken, even if the destination was fogged. This does not reveal a hidden origin or add the hidden attacker's type to the log. |
 | Promotion or castling | Promotion when the destination was visible; castling when both endpoints were visible. |
 | Perk pick | Only that a perk was picked, never which card or the pair it came from. Your own picks are logged the same way; your hand shows what you hold. |
-| Perk play | The card and its effect, not its target or private result. |
+| Perk play | The card's name, with its effect on the hover card, not its target or private result. |
 | Move recorded before the log existed | Stays hidden. |
 
 ## Power-ups
