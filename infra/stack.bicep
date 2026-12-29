@@ -15,6 +15,7 @@ param appImage string = ''
 param alertEmail string = ''
 param budgetStartDate string = ''
 param discordClientId string = ''
+param discordPublicKey string = ''
 
 @secure()
 param postgresAdminPassword string
@@ -52,6 +53,7 @@ module beta 'main.bicep' = {
     alertEmail: alertEmail
     budgetStartDate: budgetStartDate
     discordClientId: discordClientId
+    discordPublicKey: discordPublicKey
     discordClientSecret: discordClientSecret
   }
 }

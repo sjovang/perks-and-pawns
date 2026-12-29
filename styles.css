@@ -79,6 +79,12 @@ main { padding: 28px 20px 56px; }
 .lobby-hero { display: grid; gap: clamp(28px, 5vw, 40px); align-items: center; }
 .lobby h1 { margin: 0; font-size: clamp(36px, 7vw, 64px); letter-spacing: -.04em; text-wrap: balance; }
 .lobby-copy p { max-width: 46ch; margin: 16px 0 24px; color: var(--muted); line-height: 1.6; }
+.challenge { width: min(100%, 640px); margin: 0 auto; padding: clamp(24px, 6vw, 56px) 0 24px; }
+.challenge h1 { margin: 0; font-size: clamp(30px, 5vw, 44px); letter-spacing: -.03em; text-wrap: balance; }
+.challenge-message { max-width: 52ch; margin: 16px 0 24px; color: var(--muted); line-height: 1.6; }
+.challenge-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.challenge-actions .power-confirm:disabled { opacity: .72; cursor: wait; }
+.challenge [hidden], .challenge-sign-in:empty { display: none; }
 .showcase { margin: 0; width: min(100%, 520px); justify-self: center; }
 .showcase-frame { box-shadow: 0 18px 40px -12px #0d0a10cc; }
 .showcase .piece-badges > span { min-width: 12px; height: 14px; font-size: 10px; }

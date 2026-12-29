@@ -29,12 +29,23 @@ Open the URL printed at startup. Vite hot reload uses the same port.
 | `DATABASE_SSL` | Optional | TLS with certificate verification by default; set to `disable` for a trusted local server without TLS. |
 | `PORT` | Optional | `3000`; development picks a free port if the default is busy. An explicitly set port must be available. |
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | Both required for Discord sign-in | Set both or neither. With neither, sign-in is disabled. |
+| `DISCORD_PUBLIC_KEY` | Optional; requires Discord sign-in | The application's **Public Key** from the Discord Developer Portal. Enables the `/challenge` command at `/api/discord/interactions`. |
+| `CHALLENGE_RATE_LIMIT` | Optional | `20` challenges per Discord user per 10 minutes. |
 | `PUBLIC_URL` | Required for Discord sign-in outside development | Use the address players actually open. Defaults to `http://localhost:<actual-port>` in development. HTTP is accepted only for localhost. |
 | `APP_DB_USER`, `APP_DB_PASSWORD` | Optional pair for migrations | Creates or updates the restricted runtime database role during `npm run migrate`. |
 | `TRUST_PROXY` | Optional | Set to `true` only behind a trusted reverse proxy. |
 | `FEEDBACK_ADMIN_PASSWORD` | Optional | Use a strong, unique password to enable `/feedback`. Sign in as `feedback`. Use HTTPS outside local development; HTTP Basic sends credentials on each request. Discarding a message deletes it permanently. |
 
 For local sign-in, create an app in the [Discord Developer Portal](https://discord.com/developers/applications). Set a fixed `PORT`, start the server with both Discord variables, and register the printed callback URI under **OAuth2 > Redirects**. Open the app at `PUBLIC_URL` so the callback and cookie use the right origin.
+
+To try Discord challenges:
+1. Set `DISCORD_PUBLIC_KEY` and serve the app at a public HTTPS address, for example through a tunnel. Discord must be able to reach `PUBLIC_URL/api/discord/interactions`.
+2. In the portal, set that address as the **Interactions Endpoint URL**. Discord sends a signed check before it saves the address.
+3. Under **Installation**, enable **User Install** with the `applications.commands` scope.
+4. Run `npm run discord:register` with both Discord variables set. It registers `/challenge` as the application's only global command.
+5. Open the install link and choose **Add to my apps**.
+
+Test with two Discord accounts that share a DM, with only the sender having installed the app. Check that both accounts see the challenge message and can each take a seat. A third account should be refused, and so should opening the game's own link.
 
 ## Tests and builds
 

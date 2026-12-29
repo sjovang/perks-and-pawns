@@ -1,4 +1,5 @@
 import { createServer, type Server } from 'node:http';
+import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,8 @@ import { AccountStore } from '../../server/accounts';
 import { createPool, ensureAppRole, migrate } from '../../server/db';
 import type { AuthConfig } from '../../server/oidc';
 import { GameStore } from '../../server/store';
+import { ChallengeStore } from '../../server/challenges';
+import { discordPublicKey } from '../../server/discord';
 import { statisticsPeriods } from '../../server/power-statistics';
 import { powers } from '../../src/powerups';
 import { startFakeIdp, type FakeIdp } from '../fake-idp';
@@ -26,13 +29,15 @@ const instances: Instance[] = [];
 
 type StartOptions = {
   limiter?: RateLimiter; feedbackLimiter?: RateLimiter; feedbackPassword?: string; authLimiter?: RateLimiter; auth?: AuthConfig; user?: { name: string; password: string };
+  discordKey?: KeyObject;
 };
 
 async function startInstance(options: StartOptions = {}): Promise<Instance> {
   const pool = createPool({ connectionString: urlFor(options.user), max: 4 });
-  const handler = createHandler(new GameStore(pool), {
+  const store = new GameStore(pool);
+  const handler = createHandler(store, {
     staticRoot: 'dist', limiter: options.limiter, feedbackLimiter: options.feedbackLimiter, feedbackPassword: options.feedbackPassword, authLimiter: options.authLimiter,
-    ...(options.auth ? { accounts: new AccountStore(pool), auth: options.auth } : {}),
+    ...(options.auth ? { accounts: new AccountStore(pool), auth: options.auth, challenges: new ChallengeStore(pool, store), discordPublicKey: options.discordKey } : {}),
   });
   const server = createServer((req, res) => void handler(req, res));
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -83,7 +88,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await call(before.url, '/healthz')).status).toBe(200);
     expect((await call(before.url, '/readyz')).status).toBe(503);
     const results = await Promise.all([migrate(db), migrate(db), migrate(db)]);
-    expect(results.flat()).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(results.flat()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(await migrate(db)).toEqual([]);
     expect((await call(before.url, '/readyz')).status).toBe(200);
     await stopInstance(before);
@@ -682,11 +687,15 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     let idp: FakeIdp;
     let app: Instance;
     const user = { name: 'night_gambit_test_app', password: `pw-${Date.now()}'"` };
+    const discordKeys = generateKeyPairSync('ed25519');
 
     beforeAll(async () => {
       idp = await startFakeIdp();
       await ensureAppRole(db, user.name, user.password);
-      app = await startInstance({ user, authLimiter: new RateLimiter(120, 60_000), auth: { publicUrl: new URL(origin), providers: [idp.provider] } });
+      app = await startInstance({
+        user, authLimiter: new RateLimiter(120, 60_000), auth: { publicUrl: new URL(origin), providers: [idp.provider] },
+        discordKey: discordPublicKey(discordKeys.publicKey.export({ format: 'der', type: 'spki' }).subarray(12).toString('hex')),
+      });
     });
     afterAll(() => idp.close());
 
@@ -776,11 +785,12 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     it('stores only the provider subject, username, avatar piece, rating totals and hashed session tokens', async () => {
       const { rows } = await db.query<{ table_name: string; column_name: string }>(
         `SELECT table_name, column_name FROM information_schema.columns
-         WHERE table_schema = 'public' AND table_name IN ('users', 'user_identities', 'user_sessions') ORDER BY table_name, column_name`,
+         WHERE table_schema = 'public' AND table_name IN ('users', 'user_identities', 'user_sessions', 'game_challenges') ORDER BY table_name, column_name`,
       );
       const columns: Record<string, string[]> = {};
       for (const row of rows) (columns[row.table_name] ??= []).push(row.column_name);
       expect(columns).toEqual({
+        game_challenges: ['created_at', 'expires_at', 'game_id', 'host_side', 'host_subject', 'id', 'opponent_side', 'opponent_subject', 'status'],
         user_identities: ['provider', 'subject', 'user_id'],
         user_sessions: ['expires_at', 'token_hash', 'user_id'],
         users: ['avatar', 'created_at', 'id', 'rated_games', 'rating', 'rating_peak', 'username'],
@@ -1081,6 +1091,133 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
         expect((await db.query('SELECT 1 FROM rating_history WHERE game_id = $1', [host.id])).rowCount).toBe(0);
         const totals = await db.query("SELECT rating, rated_games FROM users WHERE username IN ('Casual_One', 'Casual_Two')");
         expect(totals.rows).toEqual([{ rating: 1500, rated_games: 0 }, { rating: 1500, rated_games: 0 }]);
+      });
+    });
+
+    describe('Discord challenges', () => {
+      const hostId = '100000000000000001', friendId = '100000000000000002', strangerId = '100000000000000003';
+      const cookies = new Map<string, string>();
+      const read = async (path: string, cookie = '') => {
+        const response = await get(path, cookie);
+        return { status: response.status, body: await response.json() };
+      };
+      const room = async (path: string, init: { token?: string; method?: string; cookie?: string } = {}) => {
+        const response = await fetch(app.url + path, {
+          method: init.method ?? 'GET',
+          headers: { ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}), ...(init.cookie ? { cookie: init.cookie } : {}) },
+        });
+        return { status: response.status, body: await response.json() };
+      };
+      async function interaction(body: unknown, tamper = false) {
+        const raw = JSON.stringify(body);
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const signature = sign(null, Buffer.from(timestamp + raw), discordKeys.privateKey).toString('hex');
+        const response = await fetch(`${app.url}/api/discord/interactions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Signature-Ed25519': signature, 'X-Signature-Timestamp': timestamp },
+          body: tamper ? raw.replace('}', ',"x":1}') : raw,
+        });
+        return { status: response.status, body: await response.json() };
+      }
+      const command = (host: string, opponent: string) => ({
+        type: 2, user: { id: host }, data: { name: 'challenge', options: [{ name: 'opponent', type: 6, value: opponent }] },
+      });
+      async function challenge(host = hostId, opponent = friendId) {
+        const { status, body } = await interaction(command(host, opponent));
+        expect(status).toBe(200);
+        const link = new URL(body.data.components[0].components[0].url);
+        expect(link.origin).toBe(origin);
+        return link.searchParams.get('challenge')!;
+      }
+      const accept = (id: string, cookie: string) => send(cookie, `/api/challenges/${id}/accept`, 'POST');
+
+      beforeAll(async () => {
+        for (const [subject, username] of [[hostId, 'Challenger'], [friendId, 'Challenged'], [strangerId, 'Bystander']]) {
+          const { cookie } = await signIn(subject);
+          expect((await send(cookie, '/api/auth/username', 'POST', { username })).status).toBe(200);
+          cookies.set(subject, cookie);
+        }
+      });
+
+      it('answers only signed Discord requests and records just the two Discord user IDs', async () => {
+        expect((await interaction({ type: 1 })).body).toEqual({ type: 1 });
+        expect((await interaction({ type: 1 }, true)).status).toBe(401);
+        expect((await fetch(`${app.url}/api/discord/interactions`, { method: 'POST', body: '{"type":1}' })).status).toBe(401);
+        const self = await interaction(command(hostId, hostId));
+        expect(self.body.data.flags).toBe(64);
+
+        const id = await challenge();
+        const { rows } = await db.query('SELECT host_subject, opponent_subject, game_id, status FROM game_challenges WHERE id = $1', [id]);
+        expect(rows).toEqual([{ host_subject: hostId, opponent_subject: friendId, game_id: null, status: 'pending' }]);
+
+        const login = await get(`/api/auth/discord/login?challenge=${id}`);
+        const params = idp.approve(login.headers.get('location')!, friendId);
+        expect((await get(`/api/auth/discord/callback?${params}`, cookieHeader(login))).headers.get('location')).toBe(`/?challenge=${id}`);
+      });
+
+      it('seats only the two challenged accounts, after an explicit accept, and keeps the open join link closed', async () => {
+        const id = await challenge();
+        expect((await read(`/api/challenges/${id}`)).status).toBe(401);
+        expect((await read(`/api/challenges/${id}`, cookies.get(strangerId))).body).toMatchObject({ role: null });
+        expect((await accept(id, cookies.get(strangerId)!)).status).toBe(403);
+        expect((await read(`/api/challenges/${id}`, cookies.get(friendId))).body)
+          .toEqual({ role: 'opponent', state: 'pending', hostJoined: false, opponentJoined: false, game: null });
+        expect((await db.query('SELECT game_id FROM game_challenges WHERE id = $1', [id])).rows[0].game_id).toBeNull();
+
+        const friend = (await accept(id, cookies.get(friendId)!)).body;
+        expect((await room(`/api/rooms/${friend.id}`, { token: friend.token, cookie: cookies.get(friendId) })).body).toMatchObject({ challenge: true, joined: false });
+        expect((await room(`/api/rooms/${friend.id}/join`, { method: 'POST' })).status).toBe(403);
+        expect((await room(`/api/rooms/${friend.id}/join`, { method: 'POST', cookie: cookies.get(strangerId) })).status).toBe(403);
+        expect((await read(`/api/challenges/${id}`, cookies.get(hostId))).body).toMatchObject({ role: 'host', opponentJoined: true, game: null });
+        expect((await send(cookies.get(hostId)!, `/api/challenges/${id}`, 'DELETE')).status).toBe(409);
+
+        const host = (await accept(id, cookies.get(hostId)!)).body;
+        expect(host.id).toBe(friend.id);
+        expect(host.side).not.toBe(friend.side);
+        expect((await room(`/api/rooms/${host.id}`, { token: host.token, cookie: cookies.get(hostId) })).body)
+          .toMatchObject({ joined: true, rated: true, players: { [host.side]: { username: 'Challenger' }, [friend.side]: { username: 'Challenged' } } });
+
+        // Accepting again, for example from another browser, replaces that player's own seat credential.
+        const again = (await accept(id, cookies.get(friendId)!)).body;
+        expect(again).toMatchObject({ id: friend.id, side: friend.side });
+        expect((await room(`/api/rooms/${friend.id}`, { token: friend.token, cookie: cookies.get(friendId) })).status).toBe(401);
+        expect((await room(`/api/rooms/${friend.id}`, { token: again.token, cookie: cookies.get(friendId) })).status).toBe(200);
+        expect((await read(`/api/challenges/${id}`, cookies.get(friendId))).body).toMatchObject({ state: 'accepted', game: friend.id });
+      });
+
+      it('serializes concurrent acceptances into one game with one seat each', async () => {
+        const id = await challenge();
+        const results = await Promise.all([accept(id, cookies.get(friendId)!), accept(id, cookies.get(hostId)!), accept(id, cookies.get(friendId)!)]);
+        expect(results.map(result => result.status)).toEqual([200, 200, 200]);
+        const [first, host, second] = results.map(result => result.body);
+        expect(new Set([first.id, host.id, second.id]).size).toBe(1);
+        expect(first.side).toBe(second.side);
+        expect(host.side).not.toBe(first.side);
+        expect((await db.query('SELECT count(*)::int AS seats FROM game_seats WHERE game_id = $1', [host.id])).rows[0].seats).toBe(2);
+      });
+
+      it('lets the challenger cancel until the opponent accepts and expires unanswered challenges', async () => {
+        const cancelled = await challenge();
+        const waiting = (await accept(cancelled, cookies.get(hostId)!)).body;
+        expect((await send(cookies.get(friendId)!, `/api/challenges/${cancelled}`, 'DELETE')).status).toBe(403);
+        expect((await send(cookies.get(hostId)!, `/api/challenges/${cancelled}`, 'DELETE')).status).toBe(200);
+        expect((await db.query('SELECT 1 FROM games WHERE id = $1', [waiting.id])).rowCount).toBe(0);
+        expect((await read(`/api/challenges/${cancelled}`, cookies.get(friendId))).body).toMatchObject({ state: 'cancelled' });
+        expect((await accept(cancelled, cookies.get(friendId)!)).status).toBe(410);
+
+        const unanswered = await challenge();
+        const lonely = (await accept(unanswered, cookies.get(hostId)!)).body;
+        const finished = await challenge();
+        const played = [(await accept(finished, cookies.get(hostId)!)).body, (await accept(finished, cookies.get(friendId)!)).body];
+        await db.query("UPDATE game_challenges SET expires_at = now() - interval '1 second' WHERE id = ANY($1)", [[unanswered, finished]]);
+        expect((await read(`/api/challenges/${unanswered}`, cookies.get(friendId))).body).toMatchObject({ state: 'expired' });
+        expect((await accept(unanswered, cookies.get(friendId)!)).status).toBe(410);
+
+        expect(await new ChallengeStore(db, new GameStore(db)).cleanup()).toBe(2);
+        expect((await db.query('SELECT 1 FROM games WHERE id = $1', [lonely.id])).rowCount).toBe(0);
+        expect((await db.query('SELECT 1 FROM game_challenges WHERE id = ANY($1)', [[unanswered, finished]])).rowCount).toBe(0);
+        expect((await room(`/api/rooms/${played[0].id}`, { token: played[0].token })).status).toBe(200);
+        expect((await room(`/api/rooms/${played[0].id}/join`, { method: 'POST' })).status).toBe(409);
       });
     });
   });

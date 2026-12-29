@@ -81,6 +81,18 @@
           <ul class="carousel-track" id="power-carousel-track" tabindex="0" aria-label="Power-up cards"></ul>
         </section>
       </section>
+      <section id="challenge" class="challenge" aria-labelledby="challenge-title" hidden>
+        <h1 id="challenge-title" tabindex="-1">Discord challenge</h1>
+        <p id="challenge-message" class="challenge-message" role="status">Checking the challenge…</p>
+        <div class="challenge-actions">
+          <button type="button" class="power-confirm" id="challenge-accept" hidden>Accept challenge</button>
+          <span id="challenge-sign-in" class="challenge-sign-in"></span>
+          <button type="button" class="text-button room-link" id="challenge-retry" hidden>Try again</button>
+          <button type="button" class="text-button room-link" id="challenge-cancel" hidden>Cancel challenge</button>
+          <button type="button" class="text-button room-link" id="challenge-sign-out" hidden>Sign out</button>
+          <a class="text-button room-link" id="challenge-lobby" href="/">Back to lobby</a>
+        </div>
+      </section>
       <div id="room-notices" class="room-notices">
         <p id="auth-notice" class="connection-status" role="status"></p>
         <p id="connection-status" class="connection-status" role="status"></p>
