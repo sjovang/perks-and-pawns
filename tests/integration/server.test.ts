@@ -1,4 +1,5 @@
 import { createServer, type Server } from 'node:http';
+import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,9 @@ import { AccountStore } from '../../server/accounts';
 import { createPool, ensureAppRole, migrate } from '../../server/db';
 import type { AuthConfig } from '../../server/oidc';
 import { GameStore } from '../../server/store';
+import { ChallengeStore } from '../../server/challenges';
+import { discordPublicKey } from '../../server/discord';
+import { statisticsPeriods } from '../../server/power-statistics';
 import { powers } from '../../src/powerups';
 import { startFakeIdp, type FakeIdp } from '../fake-idp';
 
@@ -25,13 +29,15 @@ const instances: Instance[] = [];
 
 type StartOptions = {
   limiter?: RateLimiter; feedbackLimiter?: RateLimiter; feedbackPassword?: string; authLimiter?: RateLimiter; auth?: AuthConfig; user?: { name: string; password: string };
+  discordKey?: KeyObject;
 };
 
 async function startInstance(options: StartOptions = {}): Promise<Instance> {
   const pool = createPool({ connectionString: urlFor(options.user), max: 4 });
-  const handler = createHandler(new GameStore(pool), {
+  const store = new GameStore(pool);
+  const handler = createHandler(store, {
     staticRoot: 'dist', limiter: options.limiter, feedbackLimiter: options.feedbackLimiter, feedbackPassword: options.feedbackPassword, authLimiter: options.authLimiter,
-    ...(options.auth ? { accounts: new AccountStore(pool), auth: options.auth } : {}),
+    ...(options.auth ? { accounts: new AccountStore(pool), auth: options.auth, challenges: new ChallengeStore(pool, store), discordPublicKey: options.discordKey } : {}),
   });
   const server = createServer((req, res) => void handler(req, res));
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -82,7 +88,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await call(before.url, '/healthz')).status).toBe(200);
     expect((await call(before.url, '/readyz')).status).toBe(503);
     const results = await Promise.all([migrate(db), migrate(db), migrate(db)]);
-    expect(results.flat()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(results.flat()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     expect(await migrate(db)).toEqual([]);
     expect((await call(before.url, '/readyz')).status).toBe(200);
     await stopInstance(before);
@@ -101,6 +107,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const authorization = `Basic ${Buffer.from('feedback:review-password').toString('base64')}`;
     const review = await fetch(`${app.url}/feedback`, { headers: { authorization } });
     expect(await review.text()).toContain('A helpful suggestion.');
+    expect((await fetch(`${app.url}/statistics`, { headers: { authorization } })).status).toBe(200);
     const feedback = await appPool.query<{ id: string }>('SELECT id FROM feedback WHERE message = $1', ['A helpful suggestion.']);
     const deleted = await fetch(`${app.url}/feedback/${feedback.rows[0].id}/discard`, {
       method: 'POST', headers: { authorization, origin: app.url }, redirect: 'manual',
@@ -140,6 +147,62 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(rows.rows).toEqual([{ message: 'Great game!' }]);
   });
 
+  it('aggregates guest-game bans, resolved choices and outcomes by completion period', async () => {
+    const app = await startInstance({ feedbackPassword: 'review-password' });
+    const store = new GameStore(app.pool);
+    const headers = { authorization: `Basic ${Buffer.from('feedback:review-password').toString('base64')}` };
+    const path = `${app.url}/statistics`;
+    expect((await fetch(path)).status).toBe(401);
+    expect((await fetch(path, { headers: { authorization: 'Basic d3Jvbmc6d3Jvbmc=' } })).status).toBe(401);
+    expect((await fetch(path, { method: 'POST', headers })).status).toBe(405);
+
+    const ids = ['stats-recent', 'stats-previous', 'stats-active'];
+    try {
+      await db.query(`INSERT INTO games (id, snapshot, snapshot_version, status, result, finished_at) VALUES
+        ($1, '{"draft":["scout","smoke"]}', 1, 'finished', '{"winner":"white"}', now() - interval '5 days'),
+        ($2, '{"draft":["scout","smoke"]}', 1, 'finished', '{"winner":null}', now() - interval '40 days'),
+        ($3, '{"draft":["scout","smoke"]}', 1, 'active', NULL, NULL)`, ids);
+      await db.query(`INSERT INTO game_events (game_id, seq, type, side, payload) VALUES
+        ($1, 1, 'ban', 'white', '{"power":"smoke"}'),
+        ($1, 2, 'offer', 'white', '{"powers":["scout","recon"]}'),
+        ($1, 3, 'offer', 'black', '{"powers":["scout","expand"]}'),
+        ($1, 4, 'power', 'white', '{"power":"scout"}'),
+        ($1, 5, 'power', 'black', '{"power":"scout"}'),
+        ($1, 6, 'offer', 'white', '{"powers":["watch","scout"]}'),
+        ($1, 7, 'power', 'white', '{"power":"scout","offered":["recon","scout"]}'),
+        ($1, 8, 'offer', 'black', '{"powers":["scout","recon"]}'),
+        ($2, 1, 'power', 'black', '{"power":"scout"}'),
+        ($3, 1, 'ban', 'white', '{"power":"scout"}')`, ids);
+
+      const all = await store.powerStatistics(statisticsPeriods[0]);
+      expect(all).toMatchObject({ games: 2, offers: 4, choices: 3 });
+      expect(all.cards).toEqual(expect.arrayContaining([
+        { id: 'scout', drafted: 2, banned: 0, choices: 3, picked: 3, activations: 4, wins: 1, losses: 1, draws: 1 },
+        { id: 'smoke', drafted: 2, banned: 1, choices: 0, picked: 0, activations: 0, wins: 0, losses: 0, draws: 0 },
+      ]));
+      expect(all.pairs).toHaveLength(2);
+      expect(all.pairs).toEqual(expect.arrayContaining([
+        { first: 'recon', second: 'scout', firstPicks: 0, secondPicks: 2 },
+        { first: 'expand', second: 'scout', firstPicks: 0, secondPicks: 1 },
+      ]));
+      expect(await store.powerStatistics(statisticsPeriods[2])).toMatchObject({
+        games: 1, offers: 0, choices: 0, pairs: [],
+        cards: expect.arrayContaining([expect.objectContaining({ id: 'scout', activations: 1, draws: 1 })]),
+      });
+      const page = await fetch(`${path}?period=30&order=picks`, { headers });
+      expect(page.status).toBe(200);
+      expect(page.headers.get('cache-control')).toBe('no-store');
+      expect(page.headers.get('x-robots-tag')).toContain('noindex');
+      expect(await page.text()).toContain('<strong>1</strong> completed games');
+      const head = await fetch(path, { method: 'HEAD', headers });
+      expect(head.status).toBe(200);
+      expect(await head.text()).toBe('');
+    } finally {
+      await db.query('DELETE FROM games WHERE id = ANY($1::text[])', [ids]);
+      await stopInstance(app);
+    }
+  });
+
   it('shares games between servers and survives server replacement', async () => {
     const a = await startInstance(), b = await startInstance();
     const host = (await call(a.url, '/api/rooms', { method: 'POST' })).body;
@@ -169,6 +232,8 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const whiteView = (await call(c.url, room, { token: white.token })).body;
     const blackView = (await call(c.url, room, { token: black.token })).body;
     expect(whiteView).toMatchObject({ side: 'white', turn: 'black', phase: 'playing', interval: 8, joined: true, online: true });
+    expect(whiteView.initiative).toBe(blackView.initiative);
+    expect(whiteView.initiative).toBe(-0.2);
     expect(whiteView.board[4][4]).toMatchObject({ side: 'white', type: 'pawn' });
     // Fog of war: neither player receives the opponent's back rank.
     expect(whiteView.board[0][0]).toBeNull();
@@ -192,7 +257,8 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const act = (token: string, body: unknown) => call(server.url, `${room}/action`, { method: 'POST', token, body });
     const view = async (token: string) => (await call(server.url, room, { token })).body;
     expect((await act(host.token, { type: 'setup', interval: 6, fogOfWar: 'false' })).status).toBe(400);
-    expect((await act(host.token, { type: 'setup', interval: 6, fogOfWar: false })).status).toBe(200);
+    expect((await act(host.token, { type: 'setup', interval: 6, initiativeEnabled: 'false' })).status).toBe(400);
+    expect((await act(host.token, { type: 'setup', interval: 6, fogOfWar: false, initiativeEnabled: false })).status).toBe(200);
     const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
     const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
     const { draft } = await view(guest.token);
@@ -201,11 +267,13 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] })).status).toBe(200);
     const blackView = await view(black.token);
     expect(blackView).toMatchObject({
-      phase: 'playing', fogOfWar: false, threatened: [], attacking: [], attackTargets: [],
+      phase: 'playing', fogOfWar: false, initiativeEnabled: false, initiative: null, threatened: [], attacking: [], attackTargets: [],
       moves: [{ side: 'white', from: 'e2', to: 'e4' }],
     });
     expect(blackView.board[7][0]).toEqual({ side: 'white', type: 'rook' });
-    expect((await view(white.token)).board[0][0]).toEqual({ side: 'black', type: 'rook' });
+    const whiteView = await view(white.token);
+    expect(whiteView.initiativeEnabled).toBe(false);
+    expect(whiteView.board[0][0]).toEqual({ side: 'black', type: 'rook' });
   });
 
   it('returns only the mover’s committed landing when fog shortens a capture', async () => {
@@ -580,7 +648,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const offer = { type: 'offer-rematch' };
     const response = { type: 'respond-rematch', accept };
     expect((await act(host.token, offer)).status).toBe(409);
-    const settings = { interval: 8, fogOfWar: false, variant: 'chess960' };
+    const settings = { interval: 8, fogOfWar: false, initiativeEnabled: false, variant: 'chess960' };
     expect((await act(host.token, { type: 'setup', ...settings })).status).toBe(200);
     const { draft } = (await view(white.token)).body;
     expect((await act(white.token, { type: 'ban', id: draft[0] })).status).toBe(200);
@@ -671,11 +739,15 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     let idp: FakeIdp;
     let app: Instance;
     const user = { name: 'night_gambit_test_app', password: `pw-${Date.now()}'"` };
+    const discordKeys = generateKeyPairSync('ed25519');
 
     beforeAll(async () => {
       idp = await startFakeIdp();
       await ensureAppRole(db, user.name, user.password);
-      app = await startInstance({ user, authLimiter: new RateLimiter(120, 60_000), auth: { publicUrl: new URL(origin), providers: [idp.provider] } });
+      app = await startInstance({
+        user, authLimiter: new RateLimiter(120, 60_000), auth: { publicUrl: new URL(origin), providers: [idp.provider] },
+        discordKey: discordPublicKey(discordKeys.publicKey.export({ format: 'der', type: 'spki' }).subarray(12).toString('hex')),
+      });
     });
     afterAll(() => idp.close());
 
@@ -765,11 +837,12 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     it('stores only the provider subject, username, avatar piece, rating totals and hashed session tokens', async () => {
       const { rows } = await db.query<{ table_name: string; column_name: string }>(
         `SELECT table_name, column_name FROM information_schema.columns
-         WHERE table_schema = 'public' AND table_name IN ('users', 'user_identities', 'user_sessions') ORDER BY table_name, column_name`,
+         WHERE table_schema = 'public' AND table_name IN ('users', 'user_identities', 'user_sessions', 'game_challenges') ORDER BY table_name, column_name`,
       );
       const columns: Record<string, string[]> = {};
       for (const row of rows) (columns[row.table_name] ??= []).push(row.column_name);
       expect(columns).toEqual({
+        game_challenges: ['created_at', 'expires_at', 'game_id', 'host_side', 'host_subject', 'id', 'opponent_side', 'opponent_subject', 'status'],
         user_identities: ['provider', 'subject', 'user_id'],
         user_sessions: ['expires_at', 'token_hash', 'user_id'],
         users: ['avatar', 'created_at', 'id', 'rated_games', 'rating', 'rating_peak', 'username'],
@@ -1070,6 +1143,133 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
         expect((await db.query('SELECT 1 FROM rating_history WHERE game_id = $1', [host.id])).rowCount).toBe(0);
         const totals = await db.query("SELECT rating, rated_games FROM users WHERE username IN ('Casual_One', 'Casual_Two')");
         expect(totals.rows).toEqual([{ rating: 1500, rated_games: 0 }, { rating: 1500, rated_games: 0 }]);
+      });
+    });
+
+    describe('Discord challenges', () => {
+      const hostId = '100000000000000001', friendId = '100000000000000002', strangerId = '100000000000000003';
+      const cookies = new Map<string, string>();
+      const read = async (path: string, cookie = '') => {
+        const response = await get(path, cookie);
+        return { status: response.status, body: await response.json() };
+      };
+      const room = async (path: string, init: { token?: string; method?: string; cookie?: string } = {}) => {
+        const response = await fetch(app.url + path, {
+          method: init.method ?? 'GET',
+          headers: { ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}), ...(init.cookie ? { cookie: init.cookie } : {}) },
+        });
+        return { status: response.status, body: await response.json() };
+      };
+      async function interaction(body: unknown, tamper = false) {
+        const raw = JSON.stringify(body);
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const signature = sign(null, Buffer.from(timestamp + raw), discordKeys.privateKey).toString('hex');
+        const response = await fetch(`${app.url}/api/discord/interactions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Signature-Ed25519': signature, 'X-Signature-Timestamp': timestamp },
+          body: tamper ? raw.replace('}', ',"x":1}') : raw,
+        });
+        return { status: response.status, body: await response.json() };
+      }
+      const command = (host: string, opponent: string) => ({
+        type: 2, user: { id: host }, data: { name: 'challenge', options: [{ name: 'opponent', type: 6, value: opponent }] },
+      });
+      async function challenge(host = hostId, opponent = friendId) {
+        const { status, body } = await interaction(command(host, opponent));
+        expect(status).toBe(200);
+        const link = new URL(body.data.components[0].components[0].url);
+        expect(link.origin).toBe(origin);
+        return link.searchParams.get('challenge')!;
+      }
+      const accept = (id: string, cookie: string) => send(cookie, `/api/challenges/${id}/accept`, 'POST');
+
+      beforeAll(async () => {
+        for (const [subject, username] of [[hostId, 'Challenger'], [friendId, 'Challenged'], [strangerId, 'Bystander']]) {
+          const { cookie } = await signIn(subject);
+          expect((await send(cookie, '/api/auth/username', 'POST', { username })).status).toBe(200);
+          cookies.set(subject, cookie);
+        }
+      });
+
+      it('answers only signed Discord requests and records just the two Discord user IDs', async () => {
+        expect((await interaction({ type: 1 })).body).toEqual({ type: 1 });
+        expect((await interaction({ type: 1 }, true)).status).toBe(401);
+        expect((await fetch(`${app.url}/api/discord/interactions`, { method: 'POST', body: '{"type":1}' })).status).toBe(401);
+        const self = await interaction(command(hostId, hostId));
+        expect(self.body.data.flags).toBe(64);
+
+        const id = await challenge();
+        const { rows } = await db.query('SELECT host_subject, opponent_subject, game_id, status FROM game_challenges WHERE id = $1', [id]);
+        expect(rows).toEqual([{ host_subject: hostId, opponent_subject: friendId, game_id: null, status: 'pending' }]);
+
+        const login = await get(`/api/auth/discord/login?challenge=${id}`);
+        const params = idp.approve(login.headers.get('location')!, friendId);
+        expect((await get(`/api/auth/discord/callback?${params}`, cookieHeader(login))).headers.get('location')).toBe(`/?challenge=${id}`);
+      });
+
+      it('seats only the two challenged accounts, after an explicit accept, and keeps the open join link closed', async () => {
+        const id = await challenge();
+        expect((await read(`/api/challenges/${id}`)).status).toBe(401);
+        expect((await read(`/api/challenges/${id}`, cookies.get(strangerId))).body).toMatchObject({ role: null });
+        expect((await accept(id, cookies.get(strangerId)!)).status).toBe(403);
+        expect((await read(`/api/challenges/${id}`, cookies.get(friendId))).body)
+          .toEqual({ role: 'opponent', state: 'pending', hostJoined: false, opponentJoined: false, game: null });
+        expect((await db.query('SELECT game_id FROM game_challenges WHERE id = $1', [id])).rows[0].game_id).toBeNull();
+
+        const friend = (await accept(id, cookies.get(friendId)!)).body;
+        expect((await room(`/api/rooms/${friend.id}`, { token: friend.token, cookie: cookies.get(friendId) })).body).toMatchObject({ challenge: true, joined: false });
+        expect((await room(`/api/rooms/${friend.id}/join`, { method: 'POST' })).status).toBe(403);
+        expect((await room(`/api/rooms/${friend.id}/join`, { method: 'POST', cookie: cookies.get(strangerId) })).status).toBe(403);
+        expect((await read(`/api/challenges/${id}`, cookies.get(hostId))).body).toMatchObject({ role: 'host', opponentJoined: true, game: null });
+        expect((await send(cookies.get(hostId)!, `/api/challenges/${id}`, 'DELETE')).status).toBe(409);
+
+        const host = (await accept(id, cookies.get(hostId)!)).body;
+        expect(host.id).toBe(friend.id);
+        expect(host.side).not.toBe(friend.side);
+        expect((await room(`/api/rooms/${host.id}`, { token: host.token, cookie: cookies.get(hostId) })).body)
+          .toMatchObject({ joined: true, rated: true, players: { [host.side]: { username: 'Challenger' }, [friend.side]: { username: 'Challenged' } } });
+
+        // Accepting again, for example from another browser, replaces that player's own seat credential.
+        const again = (await accept(id, cookies.get(friendId)!)).body;
+        expect(again).toMatchObject({ id: friend.id, side: friend.side });
+        expect((await room(`/api/rooms/${friend.id}`, { token: friend.token, cookie: cookies.get(friendId) })).status).toBe(401);
+        expect((await room(`/api/rooms/${friend.id}`, { token: again.token, cookie: cookies.get(friendId) })).status).toBe(200);
+        expect((await read(`/api/challenges/${id}`, cookies.get(friendId))).body).toMatchObject({ state: 'accepted', game: friend.id });
+      });
+
+      it('serializes concurrent acceptances into one game with one seat each', async () => {
+        const id = await challenge();
+        const results = await Promise.all([accept(id, cookies.get(friendId)!), accept(id, cookies.get(hostId)!), accept(id, cookies.get(friendId)!)]);
+        expect(results.map(result => result.status)).toEqual([200, 200, 200]);
+        const [first, host, second] = results.map(result => result.body);
+        expect(new Set([first.id, host.id, second.id]).size).toBe(1);
+        expect(first.side).toBe(second.side);
+        expect(host.side).not.toBe(first.side);
+        expect((await db.query('SELECT count(*)::int AS seats FROM game_seats WHERE game_id = $1', [host.id])).rows[0].seats).toBe(2);
+      });
+
+      it('lets the challenger cancel until the opponent accepts and expires unanswered challenges', async () => {
+        const cancelled = await challenge();
+        const waiting = (await accept(cancelled, cookies.get(hostId)!)).body;
+        expect((await send(cookies.get(friendId)!, `/api/challenges/${cancelled}`, 'DELETE')).status).toBe(403);
+        expect((await send(cookies.get(hostId)!, `/api/challenges/${cancelled}`, 'DELETE')).status).toBe(200);
+        expect((await db.query('SELECT 1 FROM games WHERE id = $1', [waiting.id])).rowCount).toBe(0);
+        expect((await read(`/api/challenges/${cancelled}`, cookies.get(friendId))).body).toMatchObject({ state: 'cancelled' });
+        expect((await accept(cancelled, cookies.get(friendId)!)).status).toBe(410);
+
+        const unanswered = await challenge();
+        const lonely = (await accept(unanswered, cookies.get(hostId)!)).body;
+        const finished = await challenge();
+        const played = [(await accept(finished, cookies.get(hostId)!)).body, (await accept(finished, cookies.get(friendId)!)).body];
+        await db.query("UPDATE game_challenges SET expires_at = now() - interval '1 second' WHERE id = ANY($1)", [[unanswered, finished]]);
+        expect((await read(`/api/challenges/${unanswered}`, cookies.get(friendId))).body).toMatchObject({ state: 'expired' });
+        expect((await accept(unanswered, cookies.get(friendId)!)).status).toBe(410);
+
+        expect(await new ChallengeStore(db, new GameStore(db)).cleanup()).toBe(2);
+        expect((await db.query('SELECT 1 FROM games WHERE id = $1', [lonely.id])).rowCount).toBe(0);
+        expect((await db.query('SELECT 1 FROM game_challenges WHERE id = ANY($1)', [[unanswered, finished]])).rowCount).toBe(0);
+        expect((await room(`/api/rooms/${played[0].id}`, { token: played[0].token })).status).toBe(200);
+        expect((await room(`/api/rooms/${played[0].id}/join`, { method: 'POST' })).status).toBe(409);
       });
     });
   });

@@ -1,6 +1,7 @@
 import { boardBorder, chess960BackRank, chess960BackRanks, type Piece, type Variant, hiddenAttacks, hiddenAttackTargets, hiddenThreats, inCheck, initialBoard, legalMoves, moveOptions, other, visibleSquares, type Board, type MoveInput, type Promotion, type Side, type Square } from './game';
 import { applyPower, boardTargets, isPowerDue, matchPowerIds, powerOfferPool, sample, squareName, type CapturedPawn, type PowerId, type PowerState } from './powerups';
 import { adjudicate, canOfferDraw, playMove, positionKey, recordPower, resignation, startHistory, type DrawHistory, type Result } from './rules';
+import { estimateInitiative } from './initiative';
 
 type Phase = 'setup' | 'ban' | 'choice' | 'playing' | 'over';
 export type MatchResult = Result;
@@ -12,11 +13,11 @@ export type MoveEvent = {
   opponentVisibility?: { from: boolean; to: boolean };
 };
 export type MatchEvent =
-  | { type: 'setup'; side: Side; interval: number; fogOfWar: boolean; variant: Variant; draft: PowerId[] }
+  | { type: 'setup'; side: Side; interval: number; fogOfWar: boolean; initiativeEnabled?: boolean; variant: Variant; draft: PowerId[] }
   | { type: 'ban'; side: Side; power: PowerId }
   | { type: 'offer'; side: Side; powers: PowerId[] }
   | { type: 'pool-reset'; sequence: number }
-  | { type: 'power'; side: Side; power: PowerId; target?: string; message: string }
+  | { type: 'power'; side: Side; power: PowerId; offered?: PowerId[]; target?: string; message: string }
   | { type: 'draw-offer'; side: Side }
   | { type: 'draw-response'; side: Side; accept: boolean }
   | MoveEvent
@@ -25,7 +26,7 @@ export const SNAPSHOT_VERSION = 1;
 export type MatchSnapshot = {
   version: typeof SNAPSHOT_VERSION;
   board: Board; turn: Side; phase: Phase; interval: number; variant?: Variant; captured: CapturedPawn[]; reveal: string[];
-  fogOfWar?: boolean;
+  fogOfWar?: boolean; initiativeEnabled?: boolean;
   banned: PowerId[]; draft: PowerId[]; offered: PowerId[];
   usedPowers?: PowerId[];
   history?: DrawHistory;
@@ -36,7 +37,7 @@ export type MatchSnapshot = {
   captureGlimpse?: Square | null;
 };
 export type MatchAction =
-  | { type: 'setup'; interval: number; fogOfWar?: boolean; variant?: Variant }
+  | { type: 'setup'; interval: number; fogOfWar?: boolean; initiativeEnabled?: boolean; variant?: Variant }
   | { type: 'ban'; id: PowerId }
   | { type: 'power'; id: PowerId; target?: string }
   | ({ type: 'move' } & MoveInput)
@@ -50,6 +51,7 @@ export class Match {
   phase: Phase = 'setup';
   interval = 6;
   fogOfWar = true;
+  initiativeEnabled = true;
   variant: Variant = 'standard';
   captured: CapturedPawn[] = [];
   reveal = new Set<string>();
@@ -76,7 +78,7 @@ export class Match {
     const copy = structuredClone(snapshot);
     Object.assign(match, {
       board: copy.board, turn: copy.turn, phase: copy.phase, interval: copy.interval, variant: copy.variant ?? 'standard', captured: copy.captured,
-      fogOfWar: copy.fogOfWar ?? true,
+      fogOfWar: copy.fogOfWar ?? true, initiativeEnabled: copy.initiativeEnabled ?? true,
       reveal: new Set(copy.reveal), banned: copy.banned, draft: copy.draft, offered: copy.offered,
       usedPowers: copy.usedPowers ?? [...new Set(powerHistory)],
       resets: copy.resets ?? 0, seenResets: copy.seenResets ?? { white: 0, black: 0 },
@@ -100,7 +102,7 @@ export class Match {
   toSnapshot(): MatchSnapshot {
     return structuredClone({
       version: SNAPSHOT_VERSION, board: this.board, turn: this.turn, phase: this.phase, interval: this.interval, variant: this.variant,
-      fogOfWar: this.fogOfWar,
+      fogOfWar: this.fogOfWar, initiativeEnabled: this.initiativeEnabled,
       captured: this.captured, reveal: [...this.reveal], banned: this.banned, draft: this.draft, offered: this.offered,
       usedPowers: this.usedPowers,
       history: this.history, resets: this.resets, seenResets: this.seenResets,
@@ -161,15 +163,17 @@ export class Match {
 
   private apply(side: Side, action: MatchAction, host: Side) {
     const variant = action?.type === 'setup' ? action.variant ?? 'standard' : null;
-    if (action?.type === 'setup' && this.phase === 'setup' && side === host && [6, 8, 10].includes(action.interval) &&
+    if (action?.type === 'setup' && this.phase === 'setup' && side === host && [4, 6, 8].includes(action.interval) &&
+        (action.initiativeEnabled === undefined || typeof action.initiativeEnabled === 'boolean') &&
         (variant === 'standard' || variant === 'chess960')) {
       this.interval = action.interval;
       this.fogOfWar = action.fogOfWar ?? true;
+      this.initiativeEnabled = action.initiativeEnabled ?? true;
       this.variant = variant;
       this.board = initialBoard(variant === 'chess960' ? chess960BackRank() : undefined);
       this.draft = sample(matchPowerIds(this.fogOfWar), 5);
       this.phase = 'ban';
-      this.events.push({ type: 'setup', side, interval: this.interval, fogOfWar: this.fogOfWar, variant, draft: [...this.draft] });
+      this.events.push({ type: 'setup', side, interval: this.interval, fogOfWar: this.fogOfWar, initiativeEnabled: this.initiativeEnabled, variant, draft: [...this.draft] });
       return;
     }
     if (action.type === 'ban' && this.phase === 'ban' && side === (this.banned.length ? 'black' : 'white') && this.draft.includes(action.id) && !this.banned.includes(action.id)) {
@@ -215,9 +219,9 @@ export class Match {
         const [row, col] = this.captureGlimpse;
         this.captureGlimpse = [row + 1, col + 1];
       }
+      this.events.push({ type: 'power', side, power: action.id, offered: this.offered, ...(action.target === undefined ? {} : { target: String(action.target) }), message: result.message });
       this.offered = [];
       this.phase = 'playing';
-      this.events.push({ type: 'power', side, power: action.id, ...(action.target === undefined ? {} : { target: String(action.target) }), message: result.message });
       return;
     }
     if (action.type === 'move' && this.phase === 'playing') {
@@ -282,7 +286,8 @@ export class Match {
     const movesUntilPerk = this.phase !== 'playing' && this.phase !== 'choice' ? null
       : hasChoice || isPowerDue(count, this.interval, this.rewarded[side]) ? 0 : this.interval - count % this.interval;
     return {
-      side, board, turn: this.turn, phase: this.phase, interval: this.interval, fogOfWar: this.fogOfWar, variant: this.variant,
+      side, board, turn: this.turn, phase: this.phase, interval: this.interval, fogOfWar: this.fogOfWar, initiativeEnabled: this.initiativeEnabled, variant: this.variant,
+      initiative: this.initiativeEnabled && (this.phase === 'playing' || this.phase === 'choice') ? estimateInitiative(this.board) : null,
       movesUntilPerk, result: this.result, drawOffer: this.drawOffer,
       canOfferDraw: this.mayOffer(side), trackingFrom: this.history.trackingFrom,
       pendingResets: this.resets - this.seenResets[side],

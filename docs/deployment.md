@@ -96,8 +96,9 @@ Configure the [Deploy workflow](../.github/workflows/deploy-beta.yml) inputs und
 | `PRODUCTION_CUSTOM_DOMAIN` | Variable | Optional, production only | Public hostname without a scheme or path (e.g. `play.example.com`). The workflow finds a matching managed certificate in production's Container Apps environment when no certificate ID is set. |
 | `PRODUCTION_CUSTOM_DOMAIN_CERTIFICATE_ID` | Variable | Optional, production only | Full Azure resource ID of a certificate covering `PRODUCTION_CUSTOM_DOMAIN`, in production's Container Apps environment. Omit to use a matching managed certificate already in the environment. |
 | `DISCORD_CLIENT_ID` | Variable | Optional | Application ID from the Discord Developer Portal. Set with `DISCORD_CLIENT_SECRET` to enable sign-in. |
+| `DISCORD_PUBLIC_KEY` | Variable | Optional | Public key from the same Discord application. With sign-in enabled, turns on the `/challenge` command. Set the app's **Interactions Endpoint URL** to `https://<public address>/api/discord/interactions` after deploying, then run `npm run discord:register` once with the Discord ID and secret. |
 | `DISCORD_CLIENT_SECRET` | Secret | Optional | Client secret from the same Discord application. Leave both Discord inputs unset to disable sign-in. |
-| `FEEDBACK_ADMIN_PASSWORD` | Secret | Optional | Strong, unique password for the `feedback` user at `/feedback`. Unset disables review. |
+| `FEEDBACK_ADMIN_PASSWORD` | Secret | Optional | Strong, unique password for the `feedback` user at `/feedback` and `/statistics`. Unset disables access to both views, except under `npm run dev`, where both open without a password to requests from the same machine. |
 
 ### Custom domain
 
@@ -121,8 +122,10 @@ Run [**Deploy**](../.github/workflows/deploy-beta.yml) from Actions on `main`, t
 
 ```mermaid
 flowchart TD
-    A[Preview foundation what-if] --> B[Deploy foundation]
-    B --> C[Build and push image by digest]
+    A[Preview foundation what-if] --> B{Managed registry exists?}
+    B -->|No| L[Deploy foundation]
+    B -->|Yes| C[Build and push image by digest]
+    L --> C
     C --> D[Update jobs and run migrations]
     D --> E{First release?}
     E -->|Yes| F[Create app]
@@ -137,7 +140,8 @@ flowchart TD
 | Phase | Notes |
 | --- | --- |
 | Preview | No changes. Uses placeholder secrets; excludes stack detachments, image, and workload phases. |
-| Foundation | Network, database, registry, Key Vault, and Container Apps environment. `detachAll` and no deny assignments: existing app/jobs are temporarily unmanaged, not deleted. Workload deployment reattaches them. If interrupted, inspect the stack and rerun the release. |
+| Registry and foundation | Reuse the registry managed by the selected environment's stack. If the group or registry is absent, deploy the foundation first. An ambiguous, unmanaged, or unreadable registry fails the release rather than guessing. During bootstrap, `detachAll` and no deny assignments mean existing app/jobs may be temporarily unmanaged, not deleted. |
+| Stack reconciliation | Every release updates the complete stack, including network, database, registry, Key Vault, Container Apps configuration, and supplied secrets. The current app image remains in place until migrations and promotion. `detachAll` and no deny assignments apply; if interrupted, inspect the stack and rerun the release. |
 | Migration | Jobs use the new image; the current web revision keeps serving. `migrate` runs inside the virtual network as database administrator and creates or updates `game_app`. Migrations must be backward compatible; rollback does not reverse them. |
 | Promotion | Smoke-check `/readyz` and `/` against the new revision before shifting traffic. First release creates the app after migration and has no previous revision. |
 
@@ -150,6 +154,7 @@ flowchart TD
 | Rotate database passwords | Update the GitHub secrets and deploy. Bicep changes the administrator password; `migrate` resets the runtime password. Restart the app revision (`az containerapp revision restart`) to reload the Key Vault secret. |
 | Rotate Discord secret | Generate the new secret in the Discord portal, update the GitHub secret, deploy, and restart the app revision. |
 | Review feedback | Set or rotate the secret and deploy. Sign in at `/feedback` over HTTPS; submissions appear oldest first and discarding is permanent. |
+| Review power-up balance | Open `/statistics` directly over HTTPS and sign in with the same credentials as `/feedback`. Use completion-period filters to compare bans, two-card choices, and outcomes in completed online games, including guest games. |
 | Check cleanup | Hourly job removes inactive unfinished games, expired seats for finished games, expired sessions, and unclaimed accounts. See [retention](gameplay.md#retention). Finished games and events remain. |
 | Scale | Keep one replica until load is measured. Games can span replicas; room-creation limits are per replica. |
 

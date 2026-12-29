@@ -6,6 +6,8 @@ export type Session = { providers: Provider[]; user: { username: string | null }
 export type AccountOptions = {
   /** The open game, so sign-in can return the player to it. */
   currentGame: () => string | null;
+  /** The open Discord challenge, so sign-in can return the player to it. */
+  currentChallenge?: () => string | null;
   /** Sign-in started on the profile page returns there. */
   onProfilePage: boolean;
   /** Called once the session is known and after every change to it. */
@@ -50,7 +52,7 @@ export function signInLink(provider: Provider, returnQuery: () => string, classN
 }
 
 /** Sign-in, first-time username dialog, profile link and the profile page's account controls. */
-export function initAccount({ currentGame, onProfilePage, onSession }: AccountOptions): { refresh: () => Promise<void> } {
+export function initAccount({ currentGame, currentChallenge, onProfilePage, onSession }: AccountOptions): { refresh: () => Promise<void> } {
   const signInLinks = query<HTMLElement>('#sign-in-links');
   const profileLink = query<HTMLAnchorElement>('#profile-link');
   const chooseUsername = query<HTMLButtonElement>('#choose-username');
@@ -76,7 +78,9 @@ export function initAccount({ currentGame, onProfilePage, onSession }: AccountOp
   const returnQuery = () => {
     if (onProfilePage) return '?to=profile';
     const game = currentGame();
-    return game ? `?game=${encodeURIComponent(game)}` : '';
+    if (game) return `?game=${encodeURIComponent(game)}`;
+    const challenge = currentChallenge?.();
+    return challenge ? `?challenge=${encodeURIComponent(challenge)}` : '';
   };
   if (onProfilePage) profileLink.setAttribute('aria-current', 'page');
 

@@ -2,7 +2,8 @@
 
 A two-player browser chess variant with optional fog of war, shared power-ups,
 and Standard or Fischer Random (Chess960) starts. Play by private invite without
-an account, or sign in with Discord for profiles and rated games.
+an account, or sign in with Discord for profiles, rated games, and challenges sent
+from Discord with `/challenge`.
 
 | Guide | What you'll find |
 | --- | --- |

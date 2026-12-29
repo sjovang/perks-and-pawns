@@ -4,6 +4,8 @@ import { createHandler, publicOriginToken } from './server/app';
 import { AccountStore } from './server/accounts';
 import { loadAuthConfig } from './server/oidc';
 import { GameStore } from './server/store';
+import { ChallengeStore } from './server/challenges';
+import { discordPublicKey } from './server/discord';
 import { localDevDatabase, startLocalDevDatabase, usesLocalDevDatabase, waitForLocalDevDatabase } from './server/dev-db';
 
 const requestedPort = Number(process.env.PORT || 3000);
@@ -53,6 +55,17 @@ try {
   console.error(`Invalid sign-in configuration: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
 }
+const discordSignIn = auth.providers.some(provider => provider.id === 'discord');
+let discordKey: ReturnType<typeof discordPublicKey> | undefined;
+try {
+  const hex = process.env.DISCORD_PUBLIC_KEY?.trim();
+  if (hex && !discordSignIn) throw new Error('DISCORD_PUBLIC_KEY requires Discord sign-in (DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET).');
+  discordKey = hex ? discordPublicKey(hex) : undefined;
+} catch (error) {
+  console.error(`Invalid Discord configuration: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
+if (discordKey) console.log(`Discord /challenge is enabled. Set the interactions endpoint URL to ${auth.publicUrl.origin}/api/discord/interactions`);
 for (const provider of auth.providers) {
   console.log(`${provider.name} sign-in is enabled. Register this redirect URI with the provider: ${auth.publicUrl.origin}/api/auth/${provider.id}/callback`);
 }
@@ -84,14 +97,20 @@ if (dev || process.env.MIGRATE_ON_START === 'true') {
 }
 
 const publicOrigin = (process.env.PUBLIC_URL?.trim() || dev) ? auth.publicUrl.origin : undefined;
-const handler = createHandler(store, { accounts: new AccountStore(pool), auth, publicOrigin, isShuttingDown: () => shuttingDown });
+// Without FEEDBACK_ADMIN_PASSWORD, local development opens /feedback and /statistics to this machine only.
+const openAdminToLoopback = dev && !process.env.FEEDBACK_ADMIN_PASSWORD;
+if (openAdminToLoopback) console.log('Feedback and statistics views are open without a password to requests from this machine. Set FEEDBACK_ADMIN_PASSWORD to require sign-in.');
+const handler = createHandler(store, {
+  accounts: new AccountStore(pool), auth, publicOrigin, openAdminToLoopback, isShuttingDown: () => shuttingDown,
+  ...(discordSignIn ? { challenges: new ChallengeStore(pool, store) } : {}), discordPublicKey: discordKey,
+});
 const vite = dev ? await (await import('vite')).createServer({
   server: { middlewareMode: true, hmr: { server } },
   appType: 'spa',
   plugins: [{ name: 'public-origin', transformIndexHtml: html => html.replaceAll(publicOriginToken, publicOrigin ?? '') }],
 }) : null;
 onRequest = (req, res) => {
-  if (vite && !req.url?.startsWith('/api/') && !/^\/feedback(?:\/|\?|$)/.test(req.url || '') && !['/healthz', '/readyz'].includes(req.url || '')) vite.middlewares(req, res, () => void handler(req, res));
+  if (vite && !req.url?.startsWith('/api/') && !/^\/(?:feedback(?:\/|\?|$)|statistics(?:\?|$))/.test(req.url || '') && !['/healthz', '/readyz'].includes(req.url || '')) vite.middlewares(req, res, () => void handler(req, res));
   else void handler(req, res);
 };
 console.log(`Perks & Pawns listening on http://localhost:${port}`);

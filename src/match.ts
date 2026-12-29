@@ -68,7 +68,7 @@ function finish(match: Match, { winner, reason }: Result, at: string) {
 }
 
 export function createMatch(interval: number, at: string, random = Math.random): Match {
-  if (![6, 8, 10].includes(interval)) throw new Error('Invalid power-up interval');
+  if (![4, 6, 8].includes(interval)) throw new Error('Invalid power-up interval');
   const board = initialBoard();
   const match: Match = {
     board, captured: [], reveal: [], usedPowers: [], turn: 'white',

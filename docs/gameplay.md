@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [Contributing](../CONTRIBUTING.md) · [Azure deployment](deployment.md)
 
-[Setup](#match-setup) · [Controls](#board-controls) · [Fog](#fog-of-war) · [Power-ups](#power-ups) · [End of game](#end-of-game) · [Profiles and ratings](#profiles-and-ratings)
+[Setup](#match-setup) · [Discord challenges](#discord-challenges) · [Controls](#board-controls) · [Fog](#fog-of-war) · [Power-ups](#power-ups) · [End of game](#end-of-game) · [Profiles and ratings](#profiles-and-ratings)
 
 ## Match setup
 
@@ -21,13 +21,28 @@ flowchart TD
 | Sides | The host is randomly assigned White or Black; the guest gets the other side. |
 | Starting position | **Standard** or **Fischer Random**. All 960 back ranks are equally likely: bishops start on opposite colors, the king starts between the rooks, Black mirrors White, and pawns start as usual. |
 | Fog of war | On by default. Off shows the whole board and removes fog threat markers, but keeps check warnings. |
-| Power-up interval | Every 6, 8, or 10 completed moves **per player**. |
+| Initiative meter | On by default for both players; the host can turn it off. With fog on, the estimate includes hidden pieces. |
+| Power-up interval | Every 4, 6, or 8 completed moves **per player**; defaults to 6. |
 | Bans | Each player confirms one different ban from five randomly drawn cards. Fog-only cards are excluded when fog is off. Swipe or scroll the row on narrow screens. |
 
 Anyone with the invite can claim the empty second seat. Share it privately.
 Return to the lobby to start a game with a new setup and draft.
 
+## Discord challenges
+
+When the server has Discord sign-in and the `/challenge` command enabled, you can challenge someone without copying a link. Add the Perks & Pawns app to your Discord account (**Add to my apps**). Then, in a DM or group DM, run `/challenge` and pick your opponent with Discord's user picker. Only you need the app installed. The app never reads your friend list.
+
+| Step | What happens |
+| --- | --- |
+| Send | The app posts a message that mentions your opponent and has an **Open challenge** button. |
+| Open | Each of you opens the challenge and signs in with Discord. A new player chooses a username first. Opening the link doesn't take a seat. |
+| Accept | Only the two Discord accounts in the challenge can take a seat. The first to accept creates the game and does the setup; the other joins when they accept. Anyone else who opens the link is asked to sign in with the challenged account, and the game's own link refuses them. |
+| Play | The game then works like any other. It's rated when both seats belong to different signed-in accounts. Opening the challenge again from another browser moves your seat there, and the previous browser loses access. |
+| Cancel or expire | The sender can cancel until the opponent accepts. A challenge expires 24 hours after it's sent unless both players have accepted. |
+
 ## Board controls
+
+When enabled, the initiative meter above the players estimates who is ahead from material and how close pawns, knights, and bishops are to the center. The marker moves left when White is ahead, right when Black is ahead, and sits in the middle when even. Both players see the same server-calculated estimate, including hidden pieces when fog is on; changes can therefore hint at unseen activity. A Decoy counts as a pawn. The estimate doesn't look ahead at moves and stays hidden after the game ends.
 
 | Input | Action |
 | --- | --- |
@@ -36,7 +51,7 @@ Return to the lobby to start a game with a new setup and draft.
 | Narrow screens | Use the expanded board's precision view for larger squares. File and rank labels follow the board orientation on all four sides. |
 | Audio and motion | Audio starts after the first interaction. Capture effects scale with piece value (1/3/3/5/9); reduced motion uses a brief highlight instead. |
 | Reactions | Select a pixel-art reaction below the board to splash it briefly over both players’ boards. Either player can react on any turn, once every three seconds. |
-| Reconnect | Copy the game link from the player area and reopen it in the original browser. Returning to the lobby preserves your seat; clearing browser data loses access to it. |
+| Reconnect | Copy the game link from the reconnect panel above the player cards and reopen it in the original browser. Returning to the lobby preserves your seat; clearing browser data loses access to it. |
 
 | Special move | Rule |
 | --- | --- |
@@ -68,7 +83,7 @@ The log shows numbered moves newest first, with White and Black side by side. Po
 
 ## Power-ups
 
-1. Check the status above the board for your next offer. When due, choose one of two playable cards before making your regular move. Dismiss the chooser to inspect the board or help, then resume from the game view.
+1. The clock in your player card counts down your moves until the next perk. Hover, focus, or tap the clock for details. When due, choose one of two playable cards before making your regular move. Dismiss the chooser to inspect the board or help, then resume from the game view.
 2. Select a highlighted target if required. Scout and Night Watch preview their area; Radar previews one of four labeled quadrants for confirmation. Use **Back to cards** to change your choice before activating.
 3. Activate and make your regular move. A perk must leave a legal move; your king must be safe on landing and after effects expire. Persistent effects are labeled for the affected piece's owner.
 
@@ -151,3 +166,4 @@ Older games use verified move and power history for draw tracking where availabl
 | Finished games | Games and moves are kept indefinitely by the app and survive restarts and redeployments. Seat access expires after 24 hours without opening the game. |
 | Sign-in sessions | Expire after 30 days. Only token digests are stored for sessions and game seats. Accounts that never choose a username are removed after 24 hours. |
 | Discord data | Only the `openid` scope is requested. The app keeps the opaque user ID, not your name, email, avatar, or Discord handle. The access token is discarded. |
+| Discord challenges | A challenge stores the two Discord user IDs, the game it created, and its status. It doesn't store names or message text. It's deleted 24 hours after it was sent; if one player never accepted, the waiting game is deleted too. |
