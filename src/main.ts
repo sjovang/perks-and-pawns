@@ -5,7 +5,7 @@ import { boardBorder, completesPromotion, INITIAL_BOARD_SIZE, pawnStartRow, prom
 import { isAreaPower, previewPowerArea, radarOptions, reconcilePowerStage, type BoardPowerTarget, type PowerStage } from './power-interaction';
 import { powerDetails, squareFile, squareName, squareRank, type PowerId } from './powerups';
 import type { MatchAction } from './online-match';
-import type { ActionResult, ConfirmedMove, GameStore, PlayerView as RoomView, SeatPlayer } from '../server/store';
+import type { ActionResult, ConfirmedMove, GameStore, PlayerView as RoomView, RoomAction, SeatPlayer } from '../server/store';
 import { isReactionEmoji, REACTIONS, REACTION_COOLDOWN_MS, type Reaction, type ReactionEmoji } from './reactions';
 import { reactionIcon } from './reaction-icon';
 import { canAnimateLanding, matchFeedback, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
@@ -51,6 +51,12 @@ for (const event of ['click', 'keydown']) {
 const precisionSquareWidth = 48;
 const dialog = element<HTMLDialogElement>('#info-dialog');
 const drawDialog = element<HTMLDialogElement>('#draw-dialog');
+const rematchPanel = element<HTMLElement>('#rematch');
+const rematchStatus = element<HTMLElement>('#rematch-status');
+const rematchError = element<HTMLElement>('#rematch-error');
+const offerRematch = element<HTMLButtonElement>('#offer-rematch');
+const acceptRematch = element<HTMLButtonElement>('#accept-rematch');
+const declineRematch = element<HTMLButtonElement>('#decline-rematch');
 const promotionDialog = element<HTMLDialogElement>('#promotion-dialog');
 const offerControl = element<HTMLElement>('#offer-control');
 const perkCountdown = element<HTMLElement>('#next-perk');
@@ -1161,7 +1167,7 @@ async function request<T = unknown>(path: string, method = 'GET', data?: unknown
       cache: 'no-store',
     });
     if (!response.ok) {
-      const detail = operation === 'action' && response.status === 400
+      const detail = operation === 'action' && (response.status === 400 || response.status === 409)
         ? await response.json().then(body => typeof body?.error === 'string' ? body.error : undefined, () => undefined)
         : undefined;
       throw new RequestError(operation, response.status, detail);
@@ -1237,7 +1243,7 @@ powerDialog.addEventListener('close', () => {
   if (!powerDialog.open && recoveryPanel.parentElement !== notices) notices.append(recoveryPanel);
 });
 
-async function sendAction(action: MatchAction, onError = showError) {
+async function sendAction(action: Exclude<RoomAction, { type: 'react' }>, onError = showError) {
   if (sending || !roomId) return;
   sending = true;
   const generation = ++requestGeneration;
@@ -1401,14 +1407,45 @@ function renderMoveLog({ moves, powerUses }: PlayerView, previousMoveCount: numb
   element<HTMLTableElement>('#move-log-table').hidden = !hasEntries;
 }
 
+function renderRematch(view: PlayerView) {
+  const { rematch } = view;
+  const focused = document.activeElement;
+  rematchPanel.hidden = !rematch;
+  const incoming = rematch?.status === 'offered' && rematch.by !== view.side;
+  offerRematch.hidden = rematch?.status !== 'available';
+  acceptRematch.hidden = declineRematch.hidden = !incoming;
+  setText(rematchStatus, incoming ? 'Your opponent requested a rematch.'
+    : rematch?.status === 'offered' ? 'Rematch requested. Waiting for your opponent.'
+    : rematch?.status === 'declined' ? (rematch.by === view.side ? 'Your opponent declined the rematch.' : 'You declined the rematch.')
+    : rematch?.status === 'available' ? 'Play again with the same settings.'
+    : '');
+  if (!rematchPanel.hidden && [offerRematch, acceptRematch, declineRematch].some(button => button === focused && button.hidden)) {
+    rematchStatus.focus();
+  }
+}
+
+let refreshSequence = 0, appliedRefresh = 0;
+
 async function refresh(force = false) {
   if (!roomId || !secret || isMoving || (sending && !force)) return;
   const generation = requestGeneration;
+  const sequence = ++refreshSequence;
   try {
     const { opponentReaction, ...next } = await request<RoomView>(`/api/rooms/${roomId}`);
     const previousMoveCount = remote?.moves.length ?? 0;
     const previousPowerCount = remote?.powerUses.length ?? 0;
-    if (generation !== requestGeneration || next.moves.length < previousMoveCount || next.powerUses.length < previousPowerCount) return;
+    if (generation !== requestGeneration || sequence < appliedRefresh || next.moves.length < previousMoveCount || next.powerUses.length < previousPowerCount) return;
+    if (next.rematch?.status === 'accepted') {
+      localStorage.setItem(seatKey(next.rematch.id), secret);
+      const url = new URL(location.pathname, location.href);
+      url.searchParams.set('game', next.rematch.id);
+      location.replace(url.href);
+      requestGeneration++;
+      stopPolling();
+      return;
+    }
+    appliedRefresh = sequence;
+    if (remote?.rematch?.status !== next.rematch?.status) setText(rematchError, '');
     const changed = !remote || JSON.stringify(next) !== JSON.stringify(remote);
     const feedback = matchFeedback(remote, next);
     const square = feedback.impact?.square;
@@ -1417,7 +1454,7 @@ async function refresh(force = false) {
       renderMoveLog(next, previousMoveCount, previousPowerCount);
     }
     remote = next;
-    if (next.phase === 'over') stopPolling();
+    if (!needsPolling(next)) stopPolling();
     setText(connectionStatus, '');
     if (roomIssue?.operation === 'view' || roomIssue?.operation === 'join' || (force && roomIssue?.operation === 'action')) clearRoomIssue();
     const wasPregame = !pregame.hidden;
@@ -1426,6 +1463,7 @@ async function refresh(force = false) {
     game.hidden = isPregame;
     if (!isPregame && next.phase !== 'over') showOpponentReaction(opponentReaction);
     if (!changed) return;
+    renderRematch(next);
     board = next.board;
     turn = next.turn;
     gameOver = next.phase === 'over';
@@ -1478,8 +1516,12 @@ async function refresh(force = false) {
       drawDialog.close();
     }
   } catch (error) {
-    if (generation === requestGeneration) showError(error);
+    if (generation === requestGeneration && sequence >= appliedRefresh) showError(error);
   }
+}
+
+function needsPolling(view: PlayerView) {
+  return view.phase !== 'over' || view.rematch?.status === 'available' || view.rematch?.status === 'offered';
 }
 
 function stopPolling() {
@@ -1511,7 +1553,7 @@ async function start() {
     reconnectLink.value = invite.href;
     setText(connectionStatus, 'Opening the game…');
     await refresh();
-    if (remote && remote.phase !== 'over' && (!game.hidden || !pregame.hidden) && polling === undefined) polling = window.setInterval(() => { void refresh(); }, 1500);
+    if (remote && needsPolling(remote) && (!game.hidden || !pregame.hidden) && polling === undefined) polling = window.setInterval(() => { void refresh(); }, 1500);
   } catch (error) {
     showError(error);
   } finally {
@@ -1593,6 +1635,27 @@ for (const emoji of Object.keys(REACTIONS)) {
   reactionButtons.append(button);
 }
 offerDrawButton.addEventListener('click', () => void sendAction({ type: 'offer-draw' }));
+for (const [button, action] of [
+  [offerRematch, { type: 'offer-rematch' }],
+  [acceptRematch, { type: 'respond-rematch', accept: true }],
+  [declineRematch, { type: 'respond-rematch', accept: false }],
+] as const) {
+  button.addEventListener('click', async () => {
+    if (sending) return;
+    setText(rematchError, '');
+    const buttons = [offerRematch, acceptRematch, declineRematch];
+    for (const control of buttons) control.setAttribute('aria-disabled', 'true');
+    try {
+      await sendAction(action, error => {
+        if (error instanceof RequestError && (error.status === 401 || error.status === 404)) showError(error);
+        else setText(rematchError, error instanceof RequestError && error.detail
+          ? error.detail : 'Couldn’t confirm your rematch choice. Try again.');
+      });
+    } finally {
+      for (const control of buttons) control.removeAttribute('aria-disabled');
+    }
+  });
+}
 const matchTipAnchors = [offerControl, perkCountdown, initiativeMeter];
 for (const anchor of matchTipAnchors) {
   anchor.addEventListener('pointerdown', () => {

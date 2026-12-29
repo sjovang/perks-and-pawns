@@ -198,6 +198,11 @@ export const migrations: { version: number; name: string; sql: string }[] = [
       CREATE INDEX game_challenges_expires_idx ON game_challenges (expires_at);
     `,
   },
+  {
+    version: 10,
+    name: 'rematches',
+    sql: `ALTER TABLE games ADD COLUMN rematch jsonb;`,
+  },
 ];
 
 export const latestSchemaVersion = Math.max(...migrations.map(migration => migration.version));

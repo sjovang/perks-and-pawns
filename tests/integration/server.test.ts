@@ -88,7 +88,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await call(before.url, '/healthz')).status).toBe(200);
     expect((await call(before.url, '/readyz')).status).toBe(503);
     const results = await Promise.all([migrate(db), migrate(db), migrate(db)]);
-    expect(results.flat()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(results.flat()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     expect(await migrate(db)).toEqual([]);
     expect((await call(before.url, '/readyz')).status).toBe(200);
     await stopInstance(before);
@@ -637,6 +637,57 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect(after).toEqual({ revision: before.revision + 1, moves: 1 });
   });
 
+  it.each([true, false])('only the opponent can respond to a finished-game rematch (accept: %s)', async accept => {
+    const a = await startInstance(), b = await startInstance();
+    const { body: host } = await call(a.url, '/api/rooms', { method: 'POST' });
+    const room = `/api/rooms/${host.id}`;
+    const { body: guest } = await call(b.url, `${room}/join`, { method: 'POST' });
+    const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
+    const view = (token: string) => call(b.url, room, { token });
+    const act = (token: string, body: unknown, base = a.url) => call(base, `${room}/action`, { method: 'POST', token, body });
+    const offer = { type: 'offer-rematch' };
+    const response = { type: 'respond-rematch', accept };
+    expect((await act(host.token, offer)).status).toBe(409);
+    const settings = { interval: 8, fogOfWar: false, initiativeEnabled: false, variant: 'chess960' };
+    expect((await act(host.token, { type: 'setup', ...settings })).status).toBe(200);
+    const { draft } = (await view(white.token)).body;
+    expect((await act(white.token, { type: 'ban', id: draft[0] })).status).toBe(200);
+    expect((await act(black.token, { type: 'ban', id: draft[1] })).status).toBe(200);
+    expect((await act(black.token, { type: 'concede' })).status).toBe(200);
+    // The button doesn't depend on the opponent being connected right now.
+    await db.query(`UPDATE game_seats SET last_seen_at = now() - interval '10 minutes' WHERE game_id = $1 AND side = 'black'`, [host.id]);
+
+    const finished = (await view(white.token)).body;
+    expect(finished).toMatchObject({ phase: 'over', online: false, rematch: { status: 'available' } });
+    expect((await act(white.token, offer)).status).toBe(200);
+    expect((await act(black.token, offer)).status).toBe(409);
+    expect((await act(white.token, response)).status).toBe(409);
+    expect((await act('not-a-seat', response)).status).toBe(401);
+    expect((await view(black.token)).body.rematch).toEqual({ status: 'offered', by: 'white' });
+
+    const replies = await Promise.all([act(black.token, response), act(black.token, response, b.url)]);
+    expect(replies.map(reply => reply.status).sort()).toEqual([200, 409]);
+    const { body: original } = await view(white.token);
+    expect(original).toMatchObject({ phase: 'over', result: finished.result, moves: finished.moves });
+    expect((await view(black.token)).body.rematch).toEqual(original.rematch);
+    if (accept) {
+      expect(original.rematch).toMatchObject({ status: 'accepted' });
+      expect(original.rematch.id).not.toBe(host.id);
+      const next = `/api/rooms/${original.rematch.id}`;
+      expect((await call(a.url, next, { token: host.token })).body).toMatchObject({
+        ...settings, phase: 'ban', host: true, side: host.side === 'white' ? 'black' : 'white', joined: true,
+        moves: [], banned: [], result: null, rematch: null,
+      });
+      expect((await call(b.url, next, { token: guest.token })).body).toMatchObject({
+        phase: 'ban', host: false, side: host.side, joined: true,
+      });
+      expect((await call(b.url, `${next}/join`, { method: 'POST' })).status).toBe(409);
+    } else {
+      expect(original.rematch).toEqual({ status: 'declined', by: 'white' });
+      expect((await act(black.token, offer)).status).toBe(409);
+    }
+  });
+
   it('expires inactive unfinished games but keeps finished games and their history', async () => {
     const server = await startInstance();
     const stale = (await call(server.url, '/api/rooms', { method: 'POST' })).body;
@@ -672,6 +723,7 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const seats = await db.query('SELECT side FROM game_seats WHERE game_id = $1', [finished.id]);
     expect(seats.rows).toEqual([{ side: 'white' }]);
     expect((await call(server.url, `/api/rooms/${finished.id}`, { token: white.token })).body.joined).toBe(true);
+    expect((await call(server.url, `/api/rooms/${finished.id}`, { token: white.token })).body.rematch).toBeNull();
     expect((await call(server.url, `/api/rooms/${finished.id}/join`, { method: 'POST' })).status).toBe(409);
   });
 

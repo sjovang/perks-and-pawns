@@ -133,6 +133,8 @@ Reveal effects last for the activating move and can see through smoke.
 | Offer draw | After choosing your third perk (your move 19, 25, or 31), offer on your turn before moving. Your opponent must accept or decline before playing. Declining clears the offer. |
 | Concede | Opponent wins unless they cannot possibly checkmate, in which case the result is a draw. |
 
+Select **Rematch** above the finished board to invite the same opponent to play again. They can accept or decline. Accepting opens a new game for both players with the same settings, swapped colors, and new perk bans. The original result stays in your history if you were signed in.
+
 Older games use verified move and power history for draw tracking where available. If it cannot be reconstructed, both players see where tracking starts. The variant does not claim exhaustive dead-position detection or full tournament rules.
 
 ## Profiles and ratings
