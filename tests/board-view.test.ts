@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PlayerView } from '../server/store';
-import { canAnimateLanding, matchFeedback, orientedIndex, pieceBadges, resizeBoardFocus, shortenedLanding, stepBoardFocus } from '../src/board-view';
+import { canAnimateLanding, matchFeedback, orientedIndex, pieceBadges, resizeBoardFocus, stepBoardFocus } from '../src/board-view';
 import type { Piece, Square } from '../src/game';
 import { finishTurn } from '../src/powerups';
 
@@ -45,11 +45,6 @@ describe('confirmed move feedback', () => {
     board[4][3] = { side: 'white', type: 'queen' };
     return { side: 'white', board, moves: [{ side: 'white', from: 'd1', to: 'd4' }] };
   };
-
-  it('announces the true destination only for a changed landing', () => {
-    expect(shortenedLanding(move, [2, 3])).toBe('Move stopped at d4.');
-    expect(shortenedLanding(move, move.to)).toBe('');
-  });
 
   it('animates the confirmed sprite, not a stale view, expanded board, or quick reply', () => {
     const latest = moveView();

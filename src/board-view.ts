@@ -51,10 +51,6 @@ export function sameSquare(a: Square | undefined, b: Square): boolean {
   return a?.[0] === b[0] && a[1] === b[1];
 }
 
-export function shortenedLanding(move: ConfirmedMove, requested: Square): string {
-  return move.castled || sameSquare(move.to, requested) ? '' : `Move stopped at ${squareName(move.boardSize, ...move.to)}.`;
-}
-
 type FeedbackView = Pick<PlayerView, 'side' | 'board' | 'moves' | 'powerLog' | 'result'>;
 type CaptureValue = 1 | 3 | 5 | 9;
 const captureValues: Record<NonNullable<PlayerView['moves'][number]['capturedType']>, CaptureValue | undefined> = {

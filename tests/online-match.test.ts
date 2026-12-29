@@ -446,6 +446,23 @@ describe('multiplayer match', () => {
     expect(game.notice).toBe('');
   });
 
+  it.each([
+    [false, 'Path to d6 was blocked at d4. Captured a rook there.', [4, 3]],
+    [true, 'Path to d6 was blocked. Stopped at d3.', [5, 3]],
+  ] as const)('tells only the mover where a hidden piece blocked the path (fortified %s)', (fortified, notice, landing) => {
+    const game = started(6, true);
+    game.board = game.board.map(rank => rank.map(() => null));
+    game.board[7][0] = { side: 'white', type: 'king' };
+    game.board[7][3] = { side: 'white', type: 'queen' };
+    game.board[4][3] = { side: 'black', type: 'rook', ...(fortified ? { fortified: true } : {}) };
+    game.board[0][7] = { side: 'black', type: 'king' };
+    expect(game.view('white').board[4][3]).toBeNull();
+    const [event] = game.act('white', { type: 'move', from: [7, 3], to: [2, 3] });
+    expect(event).toMatchObject({ type: 'move', requested: [2, 3], to: landing });
+    expect(game.view('white').notice).toBe(notice);
+    expect(game.view('black').notice).toBe('');
+  });
+
   it('does not record the origin of a concealed piece even when its square is visible', () => {
     const game = started();
     game.act('white', { type: 'move', from: [6, 4], to: [4, 4] });

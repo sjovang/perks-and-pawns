@@ -297,15 +297,15 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
       method: 'POST', token, body: { type: 'move', from: [7, 3], to: [2, 3] },
     });
     expect(await action(white.token)).toEqual({
-      status: 200, body: { ok: true, move: { from: [7, 3], to: [4, 3], boardSize: 8 } },
+      status: 200, body: { ok: true, move: { from: [7, 3], to: [4, 3], boardSize: 8, notice: 'Path to d6 was blocked at d4. Captured a rook there.' } },
     });
     const rejected = await action(black.token);
     expect(rejected.status).toBe(400);
     expect(rejected.body).not.toHaveProperty('move');
     const whiteView = (await call(server.url, room, { token: white.token })).body;
     expect(whiteView.board[4][3]).toEqual({ side: 'white', type: 'queen' });
-    expect(whiteView.notice).toBe('Move stopped at d4.');
-    expect(whiteView.moves).toEqual([{ side: 'white', from: 'd1', to: 'd4', piece: 'queen', captureSquare: 'd4', capturedType: 'rook' }]);
+    expect(whiteView.notice).toBe('Path to d6 was blocked at d4. Captured a rook there.');
+    expect(whiteView.moves).toEqual([{ side: 'white', from: 'd1', to: 'd4', requested: 'd6', piece: 'queen', captureSquare: 'd4', capturedType: 'rook' }]);
     const blackView = (await call(server.url, room, { token: black.token })).body;
     expect(blackView).not.toHaveProperty('move');
     expect(blackView.notice).toBe('');

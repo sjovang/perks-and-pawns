@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { latestSchemaVersion } from './db';
 import { rateGame, type RatingRecord } from './rating';
 import { readPowerStatistics, type StatisticsPeriod } from './power-statistics';
-import { Match, recoverMovePieces, type MatchAction, type MatchEvent, type MatchResult, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
+import { Match, blockedMoveNotice, recoverMovePieces, wasBlocked, type MatchAction, type MatchEvent, type MatchResult, type MatchSnapshot, type MatchView, type MoveEvent } from '../src/online-match';
 import { INITIAL_BOARD_SIZE, PromotionRequired, type PieceType, type Promotion, type Side } from '../src/game';
 import { squareName, type PowerId } from '../src/powerups';
 import { REACTION_COOLDOWN_MS, REACTION_VISIBLE_MS, type Reaction, type ReactionEmoji } from '../src/reactions';
@@ -31,6 +31,8 @@ type EventRow = { type: string; side?: Side | null } & Record<string, unknown>;
 
 export type MoveLogEntry = {
   side: Side; from: string | null; to: string | null;
+  /** The square the mover aimed for when a hidden piece stopped them at `to`. Only the mover sees it. */
+  requested?: string;
   piece?: MoveEvent['piece'];
   promotion?: Promotion; castled?: boolean;
   captureSquare?: string; capturedType?: NonNullable<MoveEvent['capture']>['type'];
@@ -50,7 +52,8 @@ export type PlayerView = MatchView & {
   /** A Discord challenge: the second seat is reserved for the challenged account, so there is no link to share. */
   challenge: boolean;
 };
-export type ConfirmedMove = Pick<MoveEvent, 'from' | 'to' | 'castled'> & { boardSize: number };
+/** `notice` explains, to the mover only, a move that a hidden piece cut short. */
+export type ConfirmedMove = Pick<MoveEvent, 'from' | 'to' | 'castled'> & { boardSize: number; notice?: string };
 export type ActionResult = { ok: true; move?: ConfirmedMove };
 type RematchAction = { type: 'offer-rematch' } | { type: 'respond-rematch'; accept: boolean };
 export type RoomAction = MatchAction | RematchAction | { type: 'react'; emoji: ReactionEmoji };
@@ -108,6 +111,7 @@ function gameLog(events: HistoryEvent[], side: Side, legacyPieces?: ReturnType<t
       side: event.side,
       from: fromVisible ? squareName(boardSize, ...event.from) : null,
       to: toVisible || captured ? squareName(boardSize, ...event.to) : null,
+      ...(own && wasBlocked(event) ? { requested: squareName(boardSize, ...event.requested) } : {}),
       ...(piece && (fromVisible || toVisible) ? { piece } : {}),
       ...(event.promoted && toVisible ? { promotion: event.promotion ?? 'queen' } : {}),
       ...(event.castled && (own || (event.opponentVisibility?.from && event.opponentVisibility.to)) ? { castled: true } : {}),
@@ -497,7 +501,9 @@ export class GameStore {
       if (saved.phase !== 'over' && match.phase === 'over') await this.rate(client, id, match);
       await client.query('UPDATE game_seats SET last_seen_at = now() WHERE game_id = $1 AND side = $2', [id, seat.side]);
       const move = events.find(event => event.type === 'move' && event.side === seat.side);
-      return move?.type === 'move' ? { ok: true, move: { from: move.from, to: move.to, ...(move.castled ? { castled: true } : {}), boardSize: match.board.length } } : { ok: true };
+      if (move?.type !== 'move') return { ok: true };
+      const notice = blockedMoveNotice(match.board.length, move);
+      return { ok: true, move: { from: move.from, to: move.to, ...(move.castled ? { castled: true } : {}), boardSize: match.board.length, ...(notice ? { notice } : {}) } };
     });
   }
 

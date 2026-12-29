@@ -8,7 +8,7 @@ import type { MatchAction } from './online-match';
 import type { ActionResult, ConfirmedMove, GameStore, PlayerView as RoomView, RoomAction, SeatPlayer } from '../server/store';
 import { isReactionEmoji, REACTIONS, REACTION_COOLDOWN_MS, type Reaction, type ReactionEmoji } from './reactions';
 import { reactionIcon } from './reaction-icon';
-import { canAnimateLanding, matchFeedback, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, shortenedLanding, stepBoardFocus } from './board-view';
+import { canAnimateLanding, matchFeedback, orientedIndex, pieceBadges, resizeBoardFocus, sameSquare, stepBoardFocus } from './board-view';
 import { GameSound } from './game-sound';
 import { sprite } from './piece-art';
 import { cardBack, renderPowerCard } from './power-card';
@@ -474,7 +474,7 @@ function roomStatus(view: PlayerView): [heading: string, detail: string] {
   }
   if (view.phase === 'choice') return ownTurn
     ? ['Pick a perk', view.checked ? 'Your king is in check. Pick a perk, then get your king to safety.' : 'It goes to your hand. Your opponent won’t see which.']
-    : [`${opponent} is picking a perk`, 'They can play perks from their hand before moving.'];
+    : [`${opponent} is picking a perk`, moveNotice || 'They can play perks from their hand before moving.'];
   if (ownTurn && phase === 'target' && pendingPower) {
     return [`Playing ${powerDetails(pendingPower).name}`, view.checked ? 'Your king is in check. Your move must still get it to safety.' : 'Your regular move comes after.'];
   }
@@ -867,7 +867,8 @@ function renderPieceBadges(cell: HTMLButtonElement, badges: ReturnType<typeof pi
 function updateMoveFeedback() {
   if (landingNotice && remote && remote.moves.length > landingNotice.moveCount) landingNotice = null;
   const message = landingNotice?.message;
-  setText(moveFeedback, message && message !== remote?.notice ? message : '');
+  // The status line may already carry the same notice; repeat it under the board only when it does not.
+  setText(moveFeedback, message && (!remote || message !== roomStatus(remote)[1]) ? message : '');
 }
 
 function animateMove(from: Square, to: Square, impact?: Square, victim?: Piece | null): number {
@@ -1398,8 +1399,7 @@ async function sendAction(action: Exclude<RoomAction, { type: 'react' }>, onErro
       clearInteraction();
       if (before && result.move && sameSquare(result.move.from, action.from)) {
         pendingLanding = { move: result.move, before };
-        const message = shortenedLanding(result.move, action.to);
-        if (message) landingNotice = { message, moveCount: before.moveCount + 1 };
+        if (result.move.notice) landingNotice = { message: result.move.notice, moveCount: before.moveCount + 1 };
       }
     }
     await refresh(true);
@@ -1547,10 +1547,11 @@ function renderMoveLog({ moves, powerLog }: PlayerView, previousMoveCount: numbe
       powerIndex++;
     }
     if (ply === moves.length) break;
-    const { side, from, to, piece, promotion, castled, capturedType } = moves[ply];
+    const { side, from, to, requested, piece, promotion, castled, capturedType } = moves[ply];
     const description = document.createElement('div');
     const pieceLabel = piece ? `${piece[0].toUpperCase()}${piece.slice(1)} · ` : '';
     if (castled) description.textContent = `${pieceLabel}Castled · ${to}`;
+    else if (requested) description.textContent = `${pieceLabel}${from ?? 'Hidden'} → ${requested} · Blocked at ${to ?? 'Hidden'}${promotion ? ` · ${promotion}` : ''}`;
     else if (from || to) description.textContent = `${pieceLabel}${from ?? 'Hidden'} → ${to ?? 'Hidden'}${promotion ? ` · ${promotion}` : ''}`;
     else {
       description.className = 'hidden-move';

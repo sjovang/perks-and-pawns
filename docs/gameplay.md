@@ -68,11 +68,11 @@ When enabled, the initiative meter above the players estimates who is ahead from
 | Red dashed `!` | Your piece is threatened by a hidden opponent. Intervening pieces still block attacks; the marker doesn't identify the attacker or its location. |
 | Gold `+` and dashed square | Your piece threatens an unseen opponent on the marked square. Its type stays hidden. |
 | Red `CHECK` | Your king is in check, also announced in the player indicator and status. Unsafe moves are not offered and cannot execute, including against hidden attackers. Pieces without legal moves cannot be selected. |
-| Move dots | Attempts are based on visible information; hidden pieces don't shorten the preview or show a capture ring. A rook, bishop, or queen stops on and captures the first unseen opponent in its path. Pawns can't capture forward; a blocked double advance stops after the first clear step. No progress means no completed move: try again. |
+| Move dots | Attempts are based on visible information; hidden pieces don't shorten the preview or show a capture ring. A rook, bishop, or queen stops on and captures the first unseen opponent in its path, or stops before a fortified one. Pawns can't capture forward; a blocked double advance stops after the first clear step. When a hidden piece blocks your path, the status says only to you where you aimed, where the piece stopped, and what it captured there. No progress means no completed move: try again. |
 
 ### Game log
 
-The log shows numbered moves newest first, with White and Black side by side. Perks appear before that player's move. A pick shows only a face-down card; a played card shows its name and effect. Hover, focus, or tap a played card to see the full card, but not its target or private result.
+The log shows numbered moves newest first, with White and Black side by side. Perks appear before that player's move. A pick shows only a face-down card; a played card shows its name and effect. Hover, focus, or tap a played card to see the full card, but not its target or private result. When a hidden piece blocked one of your moves, your log entry shows the square you aimed for and where it was blocked, for example `Bishop · a6 → d-1 · Blocked at a4 · Captured pawn`. Your opponent sees only what the table below allows, never the square you aimed for.
 
 | Opponent action | What the log reveals |
 | --- | --- |

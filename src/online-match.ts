@@ -12,6 +12,20 @@ export type MoveEvent = {
   castled?: boolean; promotion?: Promotion;
   opponentVisibility?: { from: boolean; to: boolean };
 };
+/** Whether a hidden piece cut the move short of the square the player aimed for. Castling lands on its own square by rule. */
+export function wasBlocked(move: Pick<MoveEvent, 'requested' | 'to' | 'castled'>): boolean {
+  return !move.castled && !!move.requested && (move.requested[0] !== move.to[0] || move.requested[1] !== move.to[1]);
+}
+
+/** The mover's private explanation of a blocked move: where they aimed, where the piece stopped, and what it took there. */
+export function blockedMoveNotice(boardSize: number, move: Pick<MoveEvent, 'requested' | 'to' | 'castled' | 'capture'>): string {
+  if (!wasBlocked(move)) return '';
+  const aimed = squareName(boardSize, ...move.requested), stopped = squareName(boardSize, ...move.to);
+  return move.capture
+    ? `Path to ${aimed} was blocked at ${stopped}. Captured a ${move.capture.type} there.`
+    : `Path to ${aimed} was blocked. Stopped at ${stopped}.`;
+}
+
 export type MatchEvent =
   | { type: 'setup'; side: Side; interval: number; fogOfWar: boolean; initiativeEnabled?: boolean; variant: Variant; draft: PowerId[] }
   | { type: 'ban'; side: Side; power: PowerId }
@@ -245,18 +259,19 @@ export class Match {
       const opponent = other(side);
       const [fromRow, fromCol] = action.from;
       const sawOrigin = !this.fogOfWar || (!this.board[fromRow]?.[fromCol]?.concealed && visibleSquares(this.board, opponent).has(action.from.join(',')));
-      const { move: result, destination } = playMove(this, this.history, action, this.fogOfWar ? this.reveal : undefined);
+      const { move: result } = playMove(this, this.history, action, this.fogOfWar ? this.reveal : undefined);
       const sawDestination = !this.fogOfWar || visibleSquares(this.board, opponent).has(result.to.join(','));
       this.captureGlimpse = result.capture && !sawDestination ? result.to : null;
-      this.events.push({
+      const event: MoveEvent = {
         type: 'move', side, from: [...action.from], requested: [...action.to], to: [...result.to], piece: result.piece.type, promoted: !!action.promotion,
         ...(action.promotion ? { promotion: action.promotion } : {}),
         ...(result.rook ? { castled: true } : {}),
         capture: result.capture ? { side: result.capture.piece.side, type: result.capture.piece.type, square: [...result.capture.square] } : null,
         opponentVisibility: { from: sawOrigin, to: sawDestination },
-      });
+      };
+      this.events.push(event);
       this.lastMove = [action.from, result.to];
-      this.notice = destination[0] !== action.to[0] || destination[1] !== action.to[1] ? `Move stopped at ${squareName(this.board.length, ...destination)}.` : '';
+      this.notice = blockedMoveNotice(this.board.length, event);
       this.noticeSide = side;
       this.counts[side]++;
       this.reveal.clear();
