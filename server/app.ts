@@ -17,6 +17,15 @@ import { challengeIdPattern, type ChallengeStore } from './challenges';
 import { handleInteraction, verifyDiscordRequest } from './discord';
 
 const securityHeaders = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
+// The game client is bundled same-origin; stats.liasis.dev serves the Umami analytics script and receives its events.
+const appPageHeaders = {
+  'Content-Security-Policy': [
+    "default-src 'self'", "script-src 'self' https://stats.liasis.dev", "connect-src 'self' https://stats.liasis.dev",
+    "img-src 'self' data: blob:", "style-src 'self' 'unsafe-inline'", "font-src 'self'", "object-src 'none'",
+    "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'",
+  ].join('; '),
+  'X-Frame-Options': 'DENY',
+};
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
@@ -441,7 +450,10 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
       let contents: Buffer | string = await readFile(path);
       if (path === indexPath) contents = contents.toString('utf8').replaceAll(publicOriginToken, options.publicOrigin ?? '');
       const cache = path.includes(`${sep}assets${sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache';
-      res.writeHead(200, { 'Content-Type': mime[extname(path)] || 'application/octet-stream', 'Cache-Control': cache, ...securityHeaders });
+      res.writeHead(200, {
+        'Content-Type': mime[extname(path)] || 'application/octet-stream', 'Cache-Control': cache, ...securityHeaders,
+        ...(extname(path) === '.html' ? appPageHeaders : {}),
+      });
       res.end(req.method === 'HEAD' ? undefined : contents);
     } catch {
       json(res, 404, { error: 'Not found.' });
@@ -449,6 +461,7 @@ export function createHandler(store: GameStore, options: AppOptions = {}) {
   }
 
   return async function handler(req: IncomingMessage, res: ServerResponse) {
+    if (secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     try {
       await route(req, res);
     } catch (error) {
