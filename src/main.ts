@@ -15,7 +15,6 @@ import { renderPowerCard } from './power-card';
 import { renderShowcase } from './showcase';
 import { initAccount } from './account';
 import { initProfile, seatKey } from './profile';
-import { estimateInitiative } from './initiative';
 
 type PlayerView = Omit<RoomView, 'opponentReaction'>;
 
@@ -86,6 +85,7 @@ const inviteLink = element<HTMLInputElement>('#invite-link');
 const inviteFeedback = element<HTMLElement>('#invite-feedback');
 const intervalOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="power-interval"]')];
 const fogOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="fog-of-war"]')];
+const initiativeOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="initiative"]')];
 const variantOptions = [...setupPanel.querySelectorAll<HTMLInputElement>('input[name="variant"]')];
 const setupStart = element<HTMLButtonElement>('#setup-start');
 const powerReview = element<HTMLButtonElement>('#power-review');
@@ -217,7 +217,7 @@ function updatePowerControls() {
   powerResume.hidden = stage?.mode !== 'review';
   targetPrompt.hidden = !targeting;
   powerActivation.hidden = !previewing;
-  for (const option of [...intervalOptions, ...fogOptions, ...variantOptions]) option.disabled = pending;
+  for (const option of [...intervalOptions, ...fogOptions, ...initiativeOptions, ...variantOptions]) option.disabled = pending;
   setupStart.textContent = pending && stage?.kind === 'setup' ? 'Saving settings…' : 'Save settings';
   setPowerButtonPending(setupStart, pending);
   setText(element('#setup-error'), stage?.kind === 'setup' ? error : '');
@@ -411,7 +411,7 @@ function setText(element: HTMLElement, text: string) {
 }
 
 function renderInitiative(view: PlayerView) {
-  const score = view.phase === 'over' ? null : estimateInitiative(view);
+  const score = view.initiative;
   initiative.hidden = score === null;
   if (score === null) return;
 
@@ -1107,8 +1107,9 @@ setupPanel.addEventListener('submit', event => {
   if (powerStage?.kind !== 'setup') return;
   const choice = intervalOptions.find(option => option.checked);
   const fog = fogOptions.find(option => option.checked);
+  const initiativeChoice = initiativeOptions.find(option => option.checked);
   const variant = variantOptions.find(option => option.checked)?.value === 'chess960' ? 'chess960' : 'standard';
-  if (choice && fog) void submitPowerAction({ type: 'setup', interval: Number(choice.value), fogOfWar: fog.value === 'on', variant });
+  if (choice && fog && initiativeChoice) void submitPowerAction({ type: 'setup', interval: Number(choice.value), fogOfWar: fog.value === 'on', initiativeEnabled: initiativeChoice.value === 'on', variant });
 });
 banConfirm.addEventListener('click', () => {
   if (powerStage?.kind !== 'ban' || powerStage.mode !== 'dialog' || !powerStage.ban) return;
@@ -1441,6 +1442,7 @@ async function refresh(force = false) {
       if (enteringPowerStage && powerStage?.kind === 'setup') {
         for (const option of intervalOptions) option.checked = Number(option.value) === next.interval;
         for (const option of fogOptions) option.checked = (option.value === 'on') === next.fogOfWar;
+        for (const option of initiativeOptions) option.checked = (option.value === 'on') === next.initiativeEnabled;
       }
       renderPregame(next);
       if (enteringPowerStage && powerStage?.kind === 'ban') openPowerChoice();

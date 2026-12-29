@@ -227,6 +227,8 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const whiteView = (await call(c.url, room, { token: white.token })).body;
     const blackView = (await call(c.url, room, { token: black.token })).body;
     expect(whiteView).toMatchObject({ side: 'white', turn: 'black', phase: 'playing', interval: 8, joined: true, online: true });
+    expect(whiteView.initiative).toBe(blackView.initiative);
+    expect(whiteView.initiative).toBe(-0.2);
     expect(whiteView.board[4][4]).toMatchObject({ side: 'white', type: 'pawn' });
     // Fog of war: neither player receives the opponent's back rank.
     expect(whiteView.board[0][0]).toBeNull();
@@ -250,7 +252,8 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     const act = (token: string, body: unknown) => call(server.url, `${room}/action`, { method: 'POST', token, body });
     const view = async (token: string) => (await call(server.url, room, { token })).body;
     expect((await act(host.token, { type: 'setup', interval: 6, fogOfWar: 'false' })).status).toBe(400);
-    expect((await act(host.token, { type: 'setup', interval: 6, fogOfWar: false })).status).toBe(200);
+    expect((await act(host.token, { type: 'setup', interval: 6, initiativeEnabled: 'false' })).status).toBe(400);
+    expect((await act(host.token, { type: 'setup', interval: 6, fogOfWar: false, initiativeEnabled: false })).status).toBe(200);
     const guest = (await call(server.url, `${room}/join`, { method: 'POST' })).body;
     const [white, black] = host.side === 'white' ? [host, guest] : [guest, host];
     const { draft } = await view(guest.token);
@@ -259,11 +262,13 @@ describe.skipIf(!adminUrl)('PostgreSQL-backed game server', () => {
     expect((await act(white.token, { type: 'move', from: [6, 4], to: [4, 4] })).status).toBe(200);
     const blackView = await view(black.token);
     expect(blackView).toMatchObject({
-      phase: 'playing', fogOfWar: false, threatened: [], attacking: [], attackTargets: [],
+      phase: 'playing', fogOfWar: false, initiativeEnabled: false, initiative: null, threatened: [], attacking: [], attackTargets: [],
       moves: [{ side: 'white', from: 'e2', to: 'e4' }],
     });
     expect(blackView.board[7][0]).toEqual({ side: 'white', type: 'rook' });
-    expect((await view(white.token)).board[0][0]).toEqual({ side: 'black', type: 'rook' });
+    const whiteView = await view(white.token);
+    expect(whiteView.initiativeEnabled).toBe(false);
+    expect(whiteView.board[0][0]).toEqual({ side: 'black', type: 'rook' });
   });
 
   it('returns only the mover’s committed landing when fog shortens a capture', async () => {

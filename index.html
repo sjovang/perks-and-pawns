@@ -180,9 +180,9 @@
               <span id="interval-hint">Completed moves per player</span>
             </div>
             <div class="setup-options" role="radiogroup" aria-labelledby="interval-label" aria-describedby="interval-hint">
+              <label><input type="radio" name="power-interval" value="4"><span>4</span></label>
               <label><input type="radio" name="power-interval" value="6" checked><span>6</span></label>
               <label><input type="radio" name="power-interval" value="8"><span>8</span></label>
-              <label><input type="radio" name="power-interval" value="10"><span>10</span></label>
             </div>
           </div>
           <div class="setup-row">
@@ -193,6 +193,16 @@
             <div class="setup-options" role="radiogroup" aria-labelledby="fog-label" aria-describedby="fog-hint">
               <label><input type="radio" name="fog-of-war" value="on" checked><span>On</span></label>
               <label><input type="radio" name="fog-of-war" value="off"><span>Off</span></label>
+            </div>
+          </div>
+          <div class="setup-row">
+            <div class="setup-label">
+              <strong id="initiative-label">Initiative meter</strong>
+              <span id="initiative-hint">Estimate who is ahead, including hidden pieces</span>
+            </div>
+            <div class="setup-options" role="radiogroup" aria-labelledby="initiative-label" aria-describedby="initiative-hint">
+              <label><input type="radio" name="initiative" value="on" checked><span>On</span></label>
+              <label><input type="radio" name="initiative" value="off"><span>Off</span></label>
             </div>
           </div>
           <div class="setup-row">
@@ -234,7 +244,7 @@
           <div class="initiative-rail" id="initiative-meter" role="meter" tabindex="0" aria-label="Initiative estimate" aria-describedby="initiative-tip" aria-valuemin="-5" aria-valuemax="5">
             <span class="initiative-marker" aria-hidden="true"></span>
           </div>
-          <span id="initiative-tip" class="match-tip" role="tooltip">Left favors White, right favors Black, and the center is even. The estimate weighs material and central positioning without looking ahead at moves.</span>
+          <span id="initiative-tip" class="match-tip" role="tooltip">Left favors White, right favors Black, and the center is even. The estimate includes hidden pieces and weighs material and central positioning without looking ahead at moves.</span>
         </div>
         <div class="players" role="group" aria-label="Players">
           <div class="player" role="group" aria-labelledby="white-seat">
@@ -415,7 +425,7 @@
     <div class="field-manual">
       <section>
         <h3>Set up a match</h3>
-        <p>The host shares the private link, sets the perk frequency, and chooses whether to use fog of war. Colors are assigned at random. After both players join, White and then Black each ban one card before the board opens.</p>
+        <p>The host shares the private link and sets the perk frequency, fog of war, and initiative meter. Colors are assigned at random. After both players join, White and then Black each ban one card before the board opens.</p>
       </section>
       <section>
         <h3>Move a piece</h3>

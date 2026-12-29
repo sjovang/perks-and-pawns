@@ -21,7 +21,8 @@ flowchart TD
 | Sides | The host is randomly assigned White or Black; the guest gets the other side. |
 | Starting position | **Standard** or **Fischer Random**. All 960 back ranks are equally likely: bishops start on opposite colors, the king starts between the rooks, Black mirrors White, and pawns start as usual. |
 | Fog of war | On by default. Off shows the whole board and removes fog threat markers, but keeps check warnings. |
-| Power-up interval | Every 6, 8, or 10 completed moves **per player**. |
+| Initiative meter | On by default for both players; the host can turn it off. With fog on, the estimate includes hidden pieces. |
+| Power-up interval | Every 4, 6, or 8 completed moves **per player**; defaults to 6. |
 | Bans | Each player confirms one different ban from five randomly drawn cards. Fog-only cards are excluded when fog is off. Swipe or scroll the row on narrow screens. |
 
 Anyone with the invite can claim the empty second seat. Share it privately.
@@ -29,7 +30,7 @@ Return to the lobby to start a game with a new setup and draft.
 
 ## Board controls
 
-In games without fog, the initiative meter above the players estimates who is ahead from visible material and how close pawns, knights, and bishops are to the center. The marker moves left when White is ahead, right when Black is ahead, and sits in the middle when even. The meter counts pieces as they appear to both players, so a Decoy looks like a pawn to the meter too. The estimate runs in your browser and doesn't look ahead at moves. It stays hidden with fog on and after the game ends.
+When enabled, the initiative meter above the players estimates who is ahead from material and how close pawns, knights, and bishops are to the center. The marker moves left when White is ahead, right when Black is ahead, and sits in the middle when even. Both players see the same server-calculated estimate, including hidden pieces when fog is on; changes can therefore hint at unseen activity. A Decoy counts as a pawn. The estimate doesn't look ahead at moves and stays hidden after the game ends.
 
 | Input | Action |
 | --- | --- |

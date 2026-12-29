@@ -21,6 +21,48 @@ function endgame() {
 }
 
 describe('multiplayer match', () => {
+  it('accepts 4, 6, and 8 for new games while preserving existing 10-move games', () => {
+    for (const interval of [4, 6, 8]) {
+      const game = new Match();
+      game.act('white', { type: 'setup', interval });
+      expect(game.view('white').interval).toBe(interval);
+    }
+    const game = new Match();
+    expect(game.view('white').interval).toBe(6);
+    expect(() => game.act('white', { type: 'setup', interval: 10 })).toThrow();
+    const legacy = Match.fromSnapshot({ ...started().toSnapshot(), interval: 10 });
+    expect(legacy.view('white')).toMatchObject({ interval: 10, movesUntilPerk: 10 });
+  });
+
+  it.each([true, false])('shares and restores initiative setting %s for both seats', initiativeEnabled => {
+    const game = new Match();
+    const [event] = game.act('white', { type: 'setup', interval: 6, fogOfWar: false, initiativeEnabled });
+    expect(event).toMatchObject({ type: 'setup', initiativeEnabled });
+    const snapshot = JSON.parse(JSON.stringify(game.toSnapshot()));
+    const restored = Match.fromSnapshot(snapshot);
+    expect(restored.view('white').initiativeEnabled).toBe(initiativeEnabled);
+    expect(restored.view('black').initiativeEnabled).toBe(initiativeEnabled);
+    delete snapshot.initiativeEnabled;
+    expect(Match.fromSnapshot(snapshot).view('white').initiativeEnabled).toBe(true);
+  });
+
+  it.each([true, false])('shares the full-board initiative with fog %s, only when enabled during play', fogOfWar => {
+    const game = started(6, fogOfWar);
+    game.board[1][0] = null;
+    for (const side of ['white', 'black'] as const) {
+      expect(game.view(side).initiative).toBe(-1);
+    }
+    if (fogOfWar) expect(game.view('white').board[0][0]).toBeNull();
+    const restored = Match.fromSnapshot(game.toSnapshot());
+    expect(restored.view('white').initiative).toBe(-1);
+    restored.initiativeEnabled = false;
+    expect(restored.view('white').initiative).toBeNull();
+    expect(restored.view('black').initiative).toBeNull();
+    restored.initiativeEnabled = true;
+    restored.phase = 'over';
+    expect(restored.view('white').initiative).toBeNull();
+  });
+
   it.each([
     ['standard', false], ['standard', true], ['chess960', false], ['chess960', true],
   ] as const)('keeps legal replies and history across a %s reload with fog %s', (variant, fogOfWar) => {
@@ -221,7 +263,7 @@ describe('multiplayer match', () => {
   it('does not display perk timing before the bans are complete', () => {
     const game = new Match();
     expect(game.view('white').movesUntilPerk).toBeNull();
-    game.act('white', { type: 'setup', interval: 10 });
+    game.act('white', { type: 'setup', interval: 4 });
     expect(game.view('black').movesUntilPerk).toBeNull();
   });
 
@@ -330,7 +372,7 @@ describe('multiplayer match', () => {
 
   it('records accepted actions as events and leaves state unchanged when an action is rejected', () => {
     const game = new Match();
-    expect(game.act('white', { type: 'setup', interval: 6 })).toEqual([{ type: 'setup', side: 'white', interval: 6, fogOfWar: true, variant: 'standard', draft: game.draft }]);
+    expect(game.act('white', { type: 'setup', interval: 6 })).toEqual([{ type: 'setup', side: 'white', interval: 6, fogOfWar: true, initiativeEnabled: true, variant: 'standard', draft: game.draft }]);
     expect(game.act('white', { type: 'ban', id: game.draft[0] })).toEqual([{ type: 'ban', side: 'white', power: game.draft[0] }]);
     game.act('black', { type: 'ban', id: game.draft[1] });
     const before = game.toSnapshot();
