@@ -102,7 +102,9 @@ const powerResumeButton = element<HTMLButtonElement>('#power-resume-button');
 const powerQuadrants = element<HTMLDivElement>('#power-quadrants');
 const powerActivation = element<HTMLDivElement>('#power-activation');
 const powerActivate = element<HTMLButtonElement>('#power-activate');
-const powerPlay = element<HTMLButtonElement>('#power-play');
+const powerConfirmDialog = element<HTMLDialogElement>('#power-confirm-dialog');
+const powerConfirmPlay = element<HTMLButtonElement>('#power-confirm-play');
+const powerConfirmBack = element<HTMLButtonElement>('#power-confirm-back');
 const handTray = element<HTMLElement>('#hand');
 const handCards = element<HTMLUListElement>('#hand-cards');
 const handHint = element<HTMLElement>('#hand-hint');
@@ -163,6 +165,7 @@ function clearInteraction() {
   resetPowerTarget();
   if (promotionDialog.open) promotionDialog.close();
   if (powerDialog.open) powerDialog.close();
+  if (powerConfirmDialog.open) powerConfirmDialog.close();
 }
 
 function setPowerHeading(title: string, description: string) {
@@ -227,9 +230,9 @@ function updatePowerControls() {
   const previewing = targeting && isAreaPower(pendingPower);
   const error = stage?.error ?? '';
   powerResume.hidden = stage?.mode !== 'review';
-  targetPrompt.hidden = !targeting;
+  // Untargeted cards confirm in a modal so the board keeps its place; targeted cards keep the board usable.
+  targetPrompt.hidden = !targeting || untargeted;
   powerActivation.hidden = !previewing;
-  powerPlay.hidden = !untargeted;
   for (const option of [...intervalOptions, ...fogOptions, ...initiativeOptions, ...variantOptions]) option.disabled = pending;
   setupStart.textContent = pending && stage?.kind === 'setup' ? 'Saving settings…' : 'Save settings';
   setPowerButtonPending(setupStart, pending);
@@ -252,13 +255,19 @@ function updatePowerControls() {
     }
   }
   if (untargeted && pendingPower) {
-    powerPlay.textContent = pending ? 'Activating…' : `Activate ${powerDetails(pendingPower).name}`;
-    setPowerButtonPending(powerPlay, pending);
-  }
+    powerConfirmPlay.textContent = pending ? 'Activating…' : `Activate ${powerDetails(pendingPower).name}`;
+    setPowerButtonPending(powerConfirmPlay, pending);
+    setPowerButtonPending(powerConfirmBack, pending);
+    if (!powerConfirmDialog.open) {
+      powerConfirmDialog.showModal();
+      powerConfirmPlay.focus();
+    }
+  } else if (powerConfirmDialog.open) powerConfirmDialog.close();
   setPowerButtonPending(element<HTMLButtonElement>('#power-back'), pending);
   element<HTMLElement>('#power-error').textContent = targeting ? '' : error;
-  element<HTMLElement>('#power-target-error').textContent = targeting && !previewing ? error : '';
+  element<HTMLElement>('#power-target-error').textContent = targeting && !previewing && !untargeted ? error : '';
   element<HTMLElement>('#power-activation-error').textContent = previewing ? error : '';
+  element<HTMLElement>('#power-confirm-error').textContent = untargeted ? error : '';
   renderHand();
 }
 
@@ -366,11 +375,17 @@ function beginPowerTarget(id: PowerId, choices: BoardPowerTarget[], handIndex: n
   targetChoices = choices;
   targetHints = new Set(id === 'radar' ? [] : choices.map(({ square }) => square.join(',')));
   const power = powerDetails(id);
+  if (isUntargetedPower(id)) {
+    const card = element<HTMLElement>('#power-confirm-card');
+    card.replaceChildren();
+    renderPowerCard(card, id, power).description.id = 'power-confirm-effect';
+    element<HTMLElement>('#power-confirm-note').textContent = remote.checked
+      ? 'Your king is in check. Your move must still get it to safety.' : 'Your regular move comes after.';
+  }
   element<HTMLElement>('#power-target-name').textContent = `Play ${power.name}`;
   element<HTMLElement>('#power-target-effect').textContent = power.description;
-  element<HTMLElement>('#power-target-instruction').textContent = isUntargetedPower(id)
-    ? 'No target needed. Activate it, or go back to your hand.'
-    : 'piece' in power ? `Choose a highlighted ${power.piece} to see your private preview.`
+  element<HTMLElement>('#power-target-instruction').textContent = 'piece' in power
+    ? `Choose a highlighted ${power.piece} to see your private preview.`
     : targetInstructions[id] ?? 'Choose a square on the board.';
   element<HTMLElement>('#power-target-selection').textContent = id === 'radar' ? 'Choose a quadrant to scan.' : 'Choose a square above.';
   powerQuadrants.hidden = id !== 'radar';
@@ -391,7 +406,7 @@ function beginPowerTarget(id: PowerId, choices: BoardPowerTarget[], handIndex: n
   }
   updatePowerControls();
   render();
-  if (isUntargetedPower(id)) powerPlay.focus();
+  if (isUntargetedPower(id)) powerConfirmPlay.focus();
   else if (id === 'radar') powerQuadrants.querySelector('button')?.focus();
   else focusSquare(...choices[remote.side === 'black' ? choices.length - 1 : 0].square);
 }
@@ -700,7 +715,7 @@ function render() {
   boardElement.replaceChildren(rows);
   const precisionWasFocused = document.activeElement === precisionButton;
   updatePrecision();
-  if ((focused || (precisionWasFocused && boardTools.hidden)) && !dialog.open && !powerDialog.open) focusSquare(...boardFocus);
+  if ((focused || (precisionWasFocused && boardTools.hidden)) && !dialog.open && !powerDialog.open && !powerConfirmDialog.open) focusSquare(...boardFocus);
   updateMoveFeedback();
   renderRoomStatus(remote);
   renderHand();
@@ -1273,9 +1288,18 @@ powerActivate.addEventListener('click', () => {
   if (powerStage?.mode !== 'target' || !isAreaPower(pendingPower) || selectedPowerTarget === null) return;
   void submitPowerAction({ type: 'power', id: pendingPower, target: selectedPowerTarget });
 });
-powerPlay.addEventListener('click', () => {
+powerConfirmPlay.addEventListener('click', () => {
   if (powerStage?.mode !== 'target' || !pendingPower || !isUntargetedPower(pendingPower)) return;
   void submitPowerAction({ type: 'power', id: pendingPower });
+});
+powerConfirmBack.addEventListener('click', returnToHand);
+powerConfirmDialog.addEventListener('cancel', event => {
+  event.preventDefault();
+  returnToHand();
+});
+// A close the stage didn't ask for, such as a repeated Escape, still returns the card to the hand.
+powerConfirmDialog.addEventListener('close', () => {
+  if (powerStage?.mode === 'target' && !powerStage.pending && pendingPower && isUntargetedPower(pendingPower)) returnToHand();
 });
 element<HTMLButtonElement>('#power-back').addEventListener('click', returnToHand);
 powerReview.addEventListener('click', reviewBoard);

@@ -487,6 +487,11 @@ h2, p { margin: 0; }
 .dialog-close svg { width: 20px; height: 20px; }
 .info-dialog h2 { padding: 6px 0 0; font-size: 26px; letter-spacing: -.03em; }
 .info-dialog > p:not(:empty) { margin: 10px 0 0; line-height: 1.5; }
+.power-confirm-dialog { width: min(440px, calc(100% - 32px)); }
+.power-confirm-dialog .power-card { margin-top: 16px; padding: 0; background: none; border: 0; }
+.power-confirm-dialog .power-actions > * { flex: 1 1 auto; }
+.power-confirm-dialog > .power-inline-error:not(:empty) { color: var(--error-ink); }
+#power-confirm-back[aria-disabled="true"] { cursor: wait; }
 .promotion-choices { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 16px; }
 .promotion-choices button { display: grid; justify-items: center; gap: 6px; background: var(--surface); border: 1px solid var(--line-bright); padding: 12px 4px; font-weight: 600; }
 .promotion-choices button:hover { background: var(--surface-selected); border-color: var(--warm-ink); }
@@ -637,7 +642,7 @@ button.power-card:not(:disabled, [aria-disabled="true"], [aria-pressed="true"]):
 .power-confirm { min-height: var(--hit-size); padding: 0 18px; border: 1px solid var(--accent); background: var(--accent); color: var(--surface); font-weight: 700; }
 .power-confirm:hover { background: var(--accent-bright); }
 #create-game:disabled, #retry-room:disabled { cursor: wait; opacity: .72; }
-:is(.power-dialog, .power-activation, .power-target-prompt) .power-confirm:is(:disabled, [aria-disabled="true"]) { border-color: var(--line-option); background: var(--surface-raised); color: var(--warm-ink); cursor: not-allowed; }
+:is(.power-dialog, .power-confirm-dialog, .power-activation, .power-target-prompt) .power-confirm:is(:disabled, [aria-disabled="true"]) { border-color: var(--line-option); background: var(--surface-raised); color: var(--warm-ink); cursor: not-allowed; }
 :is(.power-dialog, .power-activation, .power-target-prompt) .power-confirm[aria-disabled="true"]:not(:disabled) { cursor: wait; }
 
 @media (min-width: 761px) and (max-height: 899px) {
@@ -671,7 +676,7 @@ button.power-card:not(:disabled, [aria-disabled="true"], [aria-pressed="true"]):
   .player { padding-inline: 8px; gap: 7px; }
   .power-resume, .power-target-prompt { margin-top: 14px; }
   .power-target-prompt { align-items: start; }
-  .power-target-back, .power-resume button, .power-activation button, #power-play { padding-inline: 8px; }
+  .power-target-back, .power-resume button, .power-activation button { padding-inline: 8px; }
 }
 @media (max-width: 430px) {
   .promotion-choices { grid-template-columns: repeat(2, 1fr); }

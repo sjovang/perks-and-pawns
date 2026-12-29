@@ -86,7 +86,7 @@ The log shows numbered moves newest first, with White and Black side by side. Pe
 ## Power-ups
 
 1. The clock in your player card counts down your moves until the next perk. Hover, focus, or tap the clock for details. When due, pick one of two playable cards before your regular move. It goes to your hand under the player cards. Your opponent sees only a face-down card and a count in your player card. Dismiss the chooser to inspect the board or help, then resume from the game view.
-2. On your turn, before moving, play any number of cards from your hand, one at a time. Select a card, then a highlighted target if required. Scout and Night Watch preview their area; Radar previews one of four labeled quadrants for confirmation; cards without a target ask you to activate them. Use **Back to hand** to choose another card. Cards you don't play stay in your hand for later turns.
+2. On your turn, before moving, play any number of cards from your hand, one at a time. Select a card, then a highlighted target if required. Scout and Night Watch preview their area; Radar previews one of four labeled quadrants for confirmation; cards without a target open a dialog to activate them, without moving the board. Use **Back to hand** to choose another card. Cards you don't play stay in your hand for later turns.
 3. Make your regular move. A perk must leave a legal move; your king must be safe on landing and after effects expire. Persistent effects are labeled for the affected piece's owner. A held card with no valid target right now is marked **No target now** until it has one.
 
 | Pool event | Rule |

@@ -305,7 +305,6 @@
           </div>
           <div class="power-target-actions">
             <button type="button" class="text-button power-target-back" id="power-back">Back to hand</button>
-            <button type="button" class="power-confirm" id="power-play" hidden></button>
           </div>
           <div class="power-quadrants" id="power-quadrants" role="group" aria-label="Radar quadrants" hidden></div>
         </section>
@@ -440,6 +439,16 @@
       <p id="feedback-status" role="status" aria-live="polite"></p>
       <button type="submit" class="power-confirm" id="feedback-submit">Send feedback</button>
     </form>
+  </dialog>
+  <dialog id="power-confirm-dialog" class="info-dialog power-confirm-dialog" aria-labelledby="power-confirm-title" aria-describedby="power-confirm-effect power-confirm-note">
+    <h2 id="power-confirm-title">Play this perk?</h2>
+    <div class="power-card" id="power-confirm-card"></div>
+    <p id="power-confirm-note"></p>
+    <p id="power-confirm-error" class="power-inline-error" role="status"></p>
+    <div class="power-actions">
+      <button type="button" class="text-button" id="power-confirm-back">Back to hand</button>
+      <button type="button" class="power-confirm" id="power-confirm-play"></button>
+    </div>
   </dialog>
   <dialog id="power-dialog" class="power-dialog" aria-labelledby="power-title" aria-describedby="power-description power-reset">
     <h2 id="power-title" tabindex="-1"></h2>
