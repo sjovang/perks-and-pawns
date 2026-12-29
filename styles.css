@@ -230,7 +230,7 @@ h2, p { margin: 0; }
 .hand-cards > li { flex: none; }
 .hand-cards > li.is-dealt { animation: card-deal 240ms steps(4, end) both; }
 .hand-card { min-height: var(--hit-size); padding: 4px 12px 4px 4px; display: flex; align-items: center; gap: 8px; text-align: left; white-space: nowrap; background: var(--surface-raised); border: 1px solid var(--line-control); -webkit-tap-highlight-color: #ffcfad33; }
-.hand-card-art { display: block; flex: none; width: 48px; height: 24px; background: #29232e; border: 1px solid #917575; }
+.hand-card-art { display: block; flex: none; width: 34px; height: 34px; background: #29232e; border: 1px solid #917575; }
 .hand-card-label { display: grid; }
 .hand-card strong { color: var(--warm-ink); font-size: 14px; line-height: 1.2; }
 .hand-card-state { color: var(--perk-ink); font-size: 12px; line-height: 1.2; }
@@ -488,7 +488,7 @@ h2, p { margin: 0; }
 .info-dialog h2 { padding: 6px 0 0; font-size: 26px; letter-spacing: -.03em; }
 .info-dialog > p:not(:empty) { margin: 10px 0 0; line-height: 1.5; }
 .power-confirm-dialog { width: min(440px, calc(100% - 32px)); }
-.power-confirm-dialog .power-card { margin-top: 16px; padding: 0; background: none; border: 0; }
+.power-confirm-dialog .power-card { --card-art: 128px; margin-top: 16px; padding: 0; background: none; border: 0; }
 .power-confirm-dialog .power-actions > * { flex: 1 1 auto; }
 .power-confirm-dialog > .power-inline-error:not(:empty) { color: var(--error-ink); }
 #power-confirm-back[aria-disabled="true"] { cursor: wait; }
@@ -615,20 +615,24 @@ h2, p { margin: 0; }
 #pregame-draft .power-dialog { position: static; width: 100%; max-height: none; margin: 16px 0 0; padding: 16px 0 0; overflow: visible; border: 0; border-top: 1px solid var(--line); }
 #pregame-draft .power-dialog h2 { font-size: clamp(19px, 4vw, 24px); }
 .power-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px; margin-top: 24px; }
-.power-card { min-width: 0; padding: 12px; text-align: left; background: var(--surface-raised); border: 1px solid var(--line-control); display: flex; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
-.power-card-art { display: block; width: 100%; height: 104px; flex: none; background: #29232e; border: 1px solid #917575; }
+.power-cards[data-kind="choice"] { grid-template-columns: repeat(2, minmax(0, 15rem)); justify-content: center; gap: 12px; }
+/* Faces share the 5:7 shape of the card backs; the square art takes the card's width and the text grows the card only when it must. */
+.power-card { min-width: 0; width: 100%; aspect-ratio: 5 / 7; align-self: stretch; padding: 10px; text-align: left; background: var(--surface-raised); border: 1px solid var(--line-control); display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
+.power-card-art { display: block; width: 100%; height: auto; aspect-ratio: 1; flex: none; background: #29232e; border: 1px solid #917575; }
 .power-card:disabled .power-card-art { opacity: .6; }
 .power-card, .power-quadrants button { -webkit-tap-highlight-color: #ffcfad33; }
 button.power-card:not(:disabled, [aria-disabled="true"], [aria-pressed="true"]):hover, .power-quadrants button:not([aria-disabled="true"], [aria-pressed="true"]):hover { background: #5b444c; border-color: var(--focus-ring); }
 .power-card:disabled { background: var(--surface); border-color: var(--line-control); cursor: not-allowed; }
-.power-card strong { color: var(--warm-ink); font-size: 17px; }
+.power-card strong { color: var(--warm-ink); font-size: 17px; line-height: 1.2; }
 .power-card span { font-size: 14px; line-height: 1.45; color: var(--perk-ink); }
+/* Hover cards and the play confirmation lay the face sideways: square art beside its text. */
+:is(.power-log-card, .power-confirm-dialog .power-card) { aspect-ratio: auto; display: grid; grid-template-columns: var(--card-art) minmax(0, 1fr); grid-template-rows: auto 1fr; align-content: start; gap: 6px 14px; }
+:is(.power-log-card, .power-confirm-dialog .power-card) .power-card-art { grid-row: 1 / 3; width: var(--card-art); }
 .power-log-card:not(:popover-open) { display: none; }
-.power-log-card { position: fixed; inset: auto; margin: 0; width: min(18rem, calc(100% - 16px)); max-height: calc(100% - 16px); white-space: normal; overflow: auto; box-shadow: 0 6px 18px #18131bb3; }
-.power-log-card > span:last-child { font-size: 16px; }
+.power-log-card { --card-art: 96px; position: fixed; inset: auto; margin: 0; width: min(23rem, calc(100% - 16px)); max-height: calc(100% - 16px); white-space: normal; overflow: auto; box-shadow: 0 6px 18px #18131bb3; }
+.power-log-card > span:last-child { font-size: 15px; }
 .power-cards[data-kind="ban"] { grid-template-columns: repeat(5, minmax(max(144px, 9rem), 1fr)); gap: 8px; margin: 14px -4px 0; padding: 4px 4px 8px; overflow-x: auto; scrollbar-color: var(--line-bright) var(--surface); }
-.power-cards[data-kind="ban"] .power-card { padding: 8px; }
-.power-cards[data-kind="ban"] .power-card-art { height: 72px; }
+.power-cards[data-kind="ban"] .power-card { padding: 8px; gap: 8px; }
 .power-cards[data-kind="ban"] .power-card span { font-size: 13px; line-height: 1.3; }
 .power-cards[data-kind="ban"] .power-card strong { font-size: 15px; }
 .power-card-heading { display: grid; gap: 2px; width: 100%; }
@@ -680,8 +684,9 @@ button.power-card:not(:disabled, [aria-disabled="true"], [aria-pressed="true"]):
 }
 @media (max-width: 430px) {
   .promotion-choices { grid-template-columns: repeat(2, 1fr); }
-  .power-cards[data-kind="choice"] { margin-top: 14px; }
-  .power-cards[data-kind="choice"] .power-card-art { height: 80px; }
+  .power-cards[data-kind="choice"] { margin-top: 14px; gap: 8px; }
+  .power-cards[data-kind="choice"] .power-card { padding: 8px; gap: 8px; }
+  .power-cards[data-kind="choice"] .power-card span { font-size: 13px; line-height: 1.35; }
   .match-actions button { gap: 4px; padding-inline: 5px; }
   .topbar { flex-wrap: wrap; }
   .topbar .brand { flex-basis: 100%; }
